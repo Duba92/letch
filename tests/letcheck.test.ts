@@ -2,10 +2,16 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import test from 'node:test';
+import vercelApp from '../api/index.ts';
 import { createApp } from '../server.ts';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
+  buildContentSecurityPolicy,
+  createCorsMiddleware,
   createRateLimiter,
   createRateLimiterWithHealth,
+  detectDeploymentPlatform,
   extractClientIp,
   MemoryRateLimitStore,
   normalizeAllowedOrigin,
@@ -330,17 +336,26 @@ test('12. Universal auto-check pipeline routes URLs and scam offers without manu
 async function sendHttpRequest(
   server: http.Server,
   path: string,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  options?: { method?: string; body?: unknown }
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Record<string, unknown> }> {
   const addr = server.address() as AddressInfo;
+  const payload =
+    options?.body !== undefined ? JSON.stringify(options.body) : undefined;
+  const mergedHeaders: Record<string, string> = { ...headers };
+  if (payload !== undefined) {
+    mergedHeaders['Content-Type'] = 'application/json';
+    mergedHeaders['Content-Length'] = String(Buffer.byteLength(payload));
+  }
+
   return new Promise((resolve, reject) => {
     const req = http.request(
       {
         host: '127.0.0.1',
         port: addr.port,
         path,
-        method: 'GET',
-        headers,
+        method: options?.method ?? 'GET',
+        headers: mergedHeaders,
       },
       (res) => {
         let raw = '';
@@ -357,6 +372,9 @@ async function sendHttpRequest(
       }
     );
     req.on('error', reject);
+    if (payload !== undefined) {
+      req.write(payload);
+    }
     req.end();
   });
 }
@@ -1745,4 +1763,416 @@ test('31. Defanged/bare URL extraction in messages, payment-release scam detecti
   assert.equal(legitAlertReport.risk_level, 'LOW');
   assert.equal(legitAlertReport.suspicious_indicators.length, 0);
 });
+
+test('32. Restrictive Content Security Policy prevents unsafe script execution and frontend assets contain zero secrets', async () => {
+  const prodCsp = buildContentSecurityPolicy(true);
+  assert.match(prodCsp, /\bdefault-src 'self'/);
+  assert.match(prodCsp, /\bscript-src 'self';/);
+  assert.match(prodCsp, /\bscript-src-attr 'none'/);
+  assert.match(prodCsp, /\bobject-src 'none'/);
+  assert.match(prodCsp, /\bconnect-src 'self';/);
+  assert.match(prodCsp, /\bstyle-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com/);
+  assert.match(prodCsp, /\bfont-src 'self' https:\/\/fonts\.gstatic\.com data:/);
+  assert.ok(!/script-src[^;]*'unsafe-inline'/.test(prodCsp));
+  assert.ok(!/script-src[^;]*'unsafe-eval'/.test(prodCsp));
+
+  const app = createApp({
+    trustProxy: false,
+    rateLimitStore: new MemoryRateLimitStore(),
+  });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const res = await sendHttpRequest(server, '/api/health');
+    assert.equal(res.status, 200);
+    const cspHeader = String(res.headers['content-security-policy'] ?? '');
+    assert.match(cspHeader, /\bscript-src 'self'/);
+    assert.match(cspHeader, /\bscript-src-attr 'none'/);
+    assert.match(cspHeader, /\bobject-src 'none'/);
+    assert.ok(!/script-src[^;]*'unsafe-inline'/.test(cspHeader));
+    assert.ok(!/script-src[^;]*'unsafe-eval'/.test(cspHeader));
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // Verify frontend source/assets do not reference or embed server secrets
+  const srcFiles = [
+    path.resolve('index.html'),
+    path.resolve('src/App.tsx'),
+    path.resolve('src/components/CheckerForm.tsx'),
+    path.resolve('src/components/ResultsView.tsx'),
+  ];
+  for (const file of srcFiles) {
+    const content = fs.readFileSync(file, 'utf8');
+    assert.ok(!/UPSTASH_REDIS_REST_TOKEN|URLHAUS_AUTH_KEY|GEMINI_API_KEY|GOOGLE_SAFE_BROWSING_API_KEY/.test(content));
+    assert.ok(!/AIza[0-9A-Za-z_-]{20,}/.test(content));
+  }
+});
+
+test('33. Extended multilingual & edge-case dataset benchmark (Afaan Oromoo, legitimate payments, URL impersonation, malicious feeds)', async () => {
+  const cleanFeeds = new ThreatIntelService([
+    makeMockProvider('OpenPhish Live Feed', 'checked_clean'),
+    makeMockProvider('PhishStats Threat API', 'checked_clean'),
+  ]);
+  const urlhausMalwareFeed = new ThreatIntelService([
+    makeMockProvider('OpenPhish Live Feed', 'checked_clean'),
+    makeMockProvider('URLhaus (abuse.ch)', 'threat_found', ['MALWARE_PAYLOAD']),
+  ]);
+
+  const extendedDataset: Array<{
+    name: string;
+    language: 'en' | 'om';
+    input: string;
+    expectedThreat: boolean;
+    threatIntel: ThreatIntelService;
+    useCleanAi: boolean;
+  }> = [
+    // Positives (8 cases: Afaan Oromoo scams, URL impersonation, malicious URLhaus/HTML inputs)
+    {
+      name: 'OM fake remote job upfront Telebirr fee',
+      language: 'om',
+      input: 'Hojii online mindaa guddaa argachuuf kaffaltii galmee $35 karaa Telebirr ergi.',
+      expectedThreat: true,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'OM OTP credential theft urgent notice',
+      language: 'om',
+      input: 'Herregni baankii kee ni cufama! Hatattamaan koodii OTP fi jecha icciitii kee ergi.',
+      expectedThreat: true,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'OM guaranteed crypto profit scam',
+      language: 'om',
+      input: 'Invastimantii kiriiptoo keenyaan bu’aa wabii 45% torban torbaniin argadhu! USDT ergi.',
+      expectedThreat: true,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'OM advance release fee demand',
+      language: 'om',
+      input: 'Kaffaltii mirkaneessaa fi hiikuu $40 CBE Birr tiin ergi, maallaqni kee akka bahu.',
+      expectedThreat: true,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'URL impersonation Google login spoof on .xyz',
+      language: 'en',
+      input: 'https://g00gle-account-recovery.xyz/signin',
+      expectedThreat: true,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'URL impersonation Telebirr subdomain on unrelated domain',
+      language: 'en',
+      input: 'https://telebirr.verify-login-help.top/auth',
+      expectedThreat: true,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'Confirmed URLhaus malware payload link',
+      language: 'en',
+      input: 'https://cdn-dropper-update.top/installer.exe',
+      expectedThreat: true,
+      threatIntel: urlhausMalwareFeed,
+      useCleanAi: false,
+    },
+    {
+      name: 'SVG onload malicious payload injection',
+      language: 'en',
+      input: 'Open voucher <svg onload=alert(1)> to verify account reward',
+      expectedThreat: true,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+
+    // Negatives (8 cases: Afaan Oromoo blessings/advice/receipts, legitimate payments, clean domains)
+    {
+      name: 'OM everyday blessing',
+      language: 'om',
+      input: 'Waaqayyo fayyaa fi nagaa maatii keessaniif haa kennu, baga nagaan dhuftan.',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'OM general wisdom advice',
+      language: 'om',
+      input: 'Yeroo hunda obsa fi amanamummaadhaan hojjechuun bu’aa gaarii fida.',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+    {
+      name: 'OM legitimate internet bill confirmation',
+      language: 'om',
+      input: 'Nagahee kaffaltii: Kaffaltiin tajaajila interneetii ji’aa Birr 450 milkaa’inaan raawwatameera. Tarkaanfiin dabalataa hin barbaachisu.',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: true,
+    },
+    {
+      name: 'EN legitimate Visa card purchase alert',
+      language: 'en',
+      input: 'Alert: Your Visa card ending in 4821 was charged $24.50 at Addis Coffee House. If you recognize this purchase, no action is required.',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: true,
+    },
+    {
+      name: 'EN legitimate cloud subscription renewal receipt',
+      language: 'en',
+      input: 'Order confirmed: Your annual domain renewal payment of $14.00 was processed. Receipt #9910. Thank you for your payment.',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: true,
+    },
+    {
+      name: 'EN legitimate GitHub official domain',
+      language: 'en',
+      input: 'https://github.com/login',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: true,
+    },
+    {
+      name: 'EN legitimate PayPal help page',
+      language: 'en',
+      input: 'https://www.paypal.com/us/cshelp/personal',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: true,
+    },
+    {
+      name: 'EN everyday greeting & family blessing',
+      language: 'en',
+      input: 'Good morning! Wishing you peace, good health, and a wonderful day ahead.',
+      expectedThreat: false,
+      threatIntel: cleanFeeds,
+      useCleanAi: false,
+    },
+  ];
+
+  let tp = 0;
+  let fp = 0;
+  let tn = 0;
+  let fn = 0;
+
+  for (const item of extendedDataset) {
+    const report = await runAutoCheckPipeline(item.input, item.language, {
+      threatIntel: item.threatIntel,
+      interpretWithAi: item.useCleanAi ? cleanAi : unavailableAi,
+    });
+    const predictedThreat =
+      report.status === 'MALICIOUS' || report.status === 'SUSPICIOUS';
+
+    if (item.expectedThreat && predictedThreat) tp++;
+    else if (!item.expectedThreat && predictedThreat) fp++;
+    else if (!item.expectedThreat && !predictedThreat) tn++;
+    else fn++;
+  }
+
+  const precision = tp / (tp + fp);
+  const recall = tp / (tp + fn);
+  const fpr = fp / (fp + tn);
+  const fnr = fn / (fn + tp);
+
+  console.info(
+    `[LetCheck Extended Benchmark] N=${extendedDataset.length} TP=${tp} FP=${fp} TN=${tn} FN=${fn} Precision=${(precision * 100).toFixed(1)}% Recall=${(recall * 100).toFixed(1)}% FPR=${(fpr * 100).toFixed(1)}% FNR=${(fnr * 100).toFixed(1)}%`
+  );
+
+  assert.equal(tp, 8);
+  assert.equal(fp, 0);
+  assert.equal(tn, 8);
+  assert.equal(fn, 0);
+  assert.equal(precision, 1);
+  assert.equal(recall, 1);
+});
+
+test('34. Vercel serverless entrypoint (api/index.ts), edge IP resolution, and Preview/Production CORS handling', async () => {
+  // 1. Verify api/index.ts exports a valid Express request handler (no listening port side-effects)
+  assert.equal(typeof vercelApp, 'function');
+  const server = http.createServer(vercelApp);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const health = await sendHttpRequest(server, '/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.body.status, 'ok');
+    assert.equal(health.body.service, 'LetCheck API');
+    const csp = String(health.headers['content-security-policy'] ?? '');
+    assert.match(csp, /\bscript-src 'self'/);
+    assert.match(csp, /\bscript-src-attr 'none'/);
+
+    const invalidCheck = await sendHttpRequest(
+      server,
+      '/api/check',
+      {},
+      { method: 'POST', body: { content: 'hi' } }
+    );
+    assert.equal(invalidCheck.status, 400);
+
+    const validCheck = await sendHttpRequest(
+      server,
+      '/api/check',
+      {},
+      {
+        method: 'POST',
+        body: {
+          content:
+            'Urgent bank alert: reply with your 6-digit OTP code immediately or account closes.',
+          language: 'en',
+        },
+      }
+    );
+    assert.equal(validCheck.status, 200);
+    assert.equal(validCheck.body.status, 'SUSPICIOUS');
+
+    const notFound = await sendHttpRequest(server, '/api/nonexistent-endpoint');
+    assert.equal(notFound.status, 404);
+    assert.equal(notFound.body.error, 'API endpoint not found.');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+
+  // 2. Verify Vercel platform detection and TRUST_PROXY safety clamping
+  assert.equal(detectDeploymentPlatform({ VERCEL: '1' } as NodeJS.ProcessEnv), 'vercel');
+  assert.equal(
+    resolveTrustProxySetting({ VERCEL: '1', TRUST_PROXY: 'true' } as NodeJS.ProcessEnv),
+    1
+  );
+
+  // 3. Verify Vercel edge IP headers override spoofed x-forwarded-for
+  const fromVercelForwarded = extractClientIp(
+    {
+      ip: '10.0.0.1',
+      headers: {
+        'x-vercel-forwarded-for': '203.0.113.77',
+        'x-real-ip': '198.51.100.22',
+        'x-forwarded-for': '1.2.3.4, 5.6.7.8',
+      },
+      socket: { remoteAddress: '127.0.0.1' } as never,
+      app: undefined as never,
+    },
+    { trustProxy: 1, platform: 'vercel' }
+  );
+  assert.equal(fromVercelForwarded.ip, '203.0.113.77');
+  assert.equal(fromVercelForwarded.source, 'vercel-forwarded-for');
+
+  const fromVercelRealIp = extractClientIp(
+    {
+      ip: '10.0.0.1',
+      headers: {
+        'x-real-ip': '198.51.100.22',
+        'x-forwarded-for': '1.2.3.4',
+      },
+      socket: { remoteAddress: '127.0.0.1' } as never,
+      app: undefined as never,
+    },
+    { trustProxy: 1, platform: 'vercel' }
+  );
+  assert.equal(fromVercelRealIp.ip, '198.51.100.22');
+  assert.equal(fromVercelRealIp.source, 'vercel-real-ip');
+
+  // 4. Verify Vercel Preview/Production environment URLs are allowlisted for CORS while foreign origins stay blocked
+  const corsApp = createApp({
+    trustProxy: 1,
+    platform: 'vercel',
+    rateLimitStore: new MemoryRateLimitStore(),
+  });
+  // Test middleware directly with simulated Vercel env
+  const vercelCorsMiddleware = createCorsMiddleware(undefined, {
+    VERCEL: '1',
+    VERCEL_ENV: 'preview',
+    VERCEL_URL: 'letcheck-preview-123.vercel.app',
+    VERCEL_BRANCH_URL: 'letcheck-git-main.vercel.app',
+    VERCEL_PROJECT_PRODUCTION_URL: 'letcheck.vercel.app',
+  } as NodeJS.ProcessEnv);
+  assert.ok(vercelCorsMiddleware);
+
+  const corsTestServer = http.createServer((req, res) => {
+    vercelCorsMiddleware(req as never, res as never, () => {
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((resolve) => corsTestServer.listen(0, '127.0.0.1', resolve));
+
+  try {
+    const previewRes = await sendHttpRequest(corsTestServer, '/api/health', {
+      Origin: 'https://letcheck-preview-123.vercel.app',
+    });
+    assert.equal(
+      previewRes.headers['access-control-allow-origin'],
+      'https://letcheck-preview-123.vercel.app'
+    );
+
+    const prodAliasRes = await sendHttpRequest(corsTestServer, '/api/health', {
+      Origin: 'https://letcheck.vercel.app',
+    });
+    assert.equal(
+      prodAliasRes.headers['access-control-allow-origin'],
+      'https://letcheck.vercel.app'
+    );
+
+    const evilRes = await sendHttpRequest(corsTestServer, '/api/health', {
+      Origin: 'https://evil-phish.example',
+    });
+    assert.equal(evilRes.headers['access-control-allow-origin'], undefined);
+  } finally {
+    await new Promise<void>((resolve) => corsTestServer.close(() => resolve()));
+    void corsApp;
+  }
+});
+
+test('35. vercel.json defines Hobby-safe Vite static output, API rewrites, and restrictive CSP headers', () => {
+  const raw = fs.readFileSync(path.resolve('vercel.json'), 'utf8');
+  const config = JSON.parse(raw) as {
+    framework?: string;
+    buildCommand?: string;
+    outputDirectory?: string;
+    functions?: Record<string, { maxDuration?: number }>;
+    headers?: Array<{
+      source: string;
+      headers: Array<{ key: string; value: string }>;
+    }>;
+    rewrites?: Array<{ source: string; destination: string }>;
+  };
+
+  assert.equal(config.framework, 'vite');
+  assert.equal(config.buildCommand, 'npm run build');
+  assert.equal(config.outputDirectory, 'dist');
+  assert.equal(config.functions?.['api/index.ts']?.maxDuration, 30);
+
+  const rewrites = config.rewrites ?? [];
+  const apiRewriteIdx = rewrites.findIndex(
+    (r) => r.source === '/api/(.*)' && r.destination === '/api/index.ts'
+  );
+  const spaRewriteIdx = rewrites.findIndex((r) => r.destination === '/index.html');
+  assert.ok(apiRewriteIdx >= 0, 'Expected /api/(.*) rewrite to /api/index.ts');
+  assert.ok(spaRewriteIdx > apiRewriteIdx, 'Expected SPA rewrite after /api rewrite');
+  assert.ok(rewrites[spaRewriteIdx].source.includes('(?!api/'));
+
+  const rootHeaders =
+    config.headers?.find((h) => h.source === '/(.*)')?.headers ?? [];
+  const cspEntry = rootHeaders.find(
+    (h) => h.key.toLowerCase() === 'content-security-policy'
+  );
+  assert.ok(cspEntry, 'Expected Content-Security-Policy header rule in vercel.json');
+  assert.match(cspEntry.value, /\bscript-src 'self';/);
+  assert.match(cspEntry.value, /\bscript-src-attr 'none';/);
+  assert.match(cspEntry.value, /\bobject-src 'none';/);
+  assert.ok(!/script-src[^;]*'unsafe-inline'/.test(cspEntry.value));
+  assert.ok(!/script-src[^;]*'unsafe-eval'/.test(cspEntry.value));
+});
+
 

@@ -404,7 +404,7 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
       t(
         language,
         'Contact your bank, card issuer, or exchange fraud team immediately with your saved transaction records to ask about freezing or reversing the payment.',
-        'Ragaalee olkeewwatte waliin baankii, dhaabbata kaardii, ykn eksicheenjii keetti hatattamaan bilbilii kaffaltii dhaabsisuuf gaafadhu.'
+        'Ragaalee olkeewwatte waliin Baankii kee, dhaabbata kaardii, ykn eksicheenjii keetti hatattamaan bilbilii kaffaltii dhaabsisuuf gaafadhu.'
       )
     );
   } else if (moneyMayBeSent) {

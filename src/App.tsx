@@ -130,25 +130,29 @@ export default function App() {
                     type="button"
                     onClick={() => setLanguage('en')}
                     aria-pressed={language === 'en'}
+                    aria-label="English"
+                    title="English"
                     className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
                       language === 'en'
                         ? 'bg-white text-slate-950'
                         : 'text-slate-200 hover:text-white'
                     }`}
                   >
-                    English
+                    EN
                   </button>
                   <button
                     type="button"
                     onClick={() => setLanguage('om')}
                     aria-pressed={language === 'om'}
+                    aria-label="Afaan Oromoo"
+                    title="Afaan Oromoo"
                     className={`px-3 py-1.5 min-h-[34px] rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
                       language === 'om'
                         ? 'bg-white text-slate-950'
                         : 'text-slate-200 hover:text-white'
                     }`}
                   >
-                    Afaan Oromoo
+                    Or
                   </button>
                 </div>
               </div>

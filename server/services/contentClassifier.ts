@@ -61,7 +61,7 @@ export function classifySubmission(rawInput: string): AutoClassificationResult {
 
   // 1. Investment offers
   if (
-    /\b(invest|investment|roi|trading\s*pool|arbitrage|forex|crypto\s*(?:profit|doubl|trading|mining)|guaranteed\s*(?:profit|return)|passive\s*income|daily\s*profit|weekly\s*return|staking\s*reward)\b/i.test(
+    /\b(invest|investment|roi|trading\s*pool|arbitrage|forex|crypto\s*(?:profit|doubl|trading|mining)|guaranteed\s*(?:profit|return)|passive\s*income|daily\s*profit|weekly\s*return|staking\s*reward|invastimantii|bu['’]?aa\s+(?:wabii|torbanii))\b/i.test(
       lower
     )
   ) {
@@ -87,11 +87,11 @@ export function classifySubmission(rawInput: string): AutoClassificationResult {
 
   // 3. Online / remote job offers
   if (
-    /\b(job\s*offer|hiring|recruiter|hr\s*manager|remote\s*(?:work|job|role|position)|data\s*entry|salary|hourly|per\s*hour|onboarding|interview|employment|work\s*from\s*home|part[- ]time\s*job|full[- ]time\s*job)\b/i.test(
+    /\b(job\s*offer|hiring|recruiter|hr\s*manager|remote\s*(?:work|job|role|position)|data\s*entry|salary|hourly|per\s*hour|onboarding|interview|employment|work\s*from\s*home|part[- ]time\s*job|full[- ]time\s*job|hojii\s+(?:online|remote|toora\s+interneetii)|mindaa)\b/i.test(
       lower
     )
   ) {
-    const isRemote = /\b(remote|work\s*from\s*home|online\s*job)\b/i.test(lower);
+    const isRemote = /\b(remote|work\s*from\s*home|online\s*job|hojii\s+(?:online|remote|toora\s+interneetii))\b/i.test(lower);
     return {
       mode: 'text',
       subType: isRemote ? 'remote_work' : 'online_job',
@@ -114,17 +114,17 @@ export function classifySubmission(rawInput: string): AutoClassificationResult {
   }
 
   const looksLikeLegitConfirmation =
-    /\b(payment\s+(?:was\s+)?(?:processed|confirmed|received|completed|successful|approved)|card\s+payment\s+of\b.{0,30}\b(?:approved|authorized|billed|completed)|thank\s+you\s+for\s+your\s+payment|subscription\s+(?:renewed|payment|receipt)|order\s+(?:confirmed|receipt)|invoice\s*#?[a-z0-9-]*\s+paid|no\s+action\s+(?:is\s+)?required)\b/i.test(
+    /\b(payment\s+(?:was\s+)?(?:processed|confirmed|received|completed|successful|approved)|card\s+payment\s+of\b.{0,30}\b(?:approved|authorized|billed|completed)|thank\s+you\s+for\s+your\s+payment|subscription\s+(?:renewed|payment|receipt)|order\s+(?:confirmed|receipt)|invoice\s*#?[a-z0-9-]*\s+paid|no\s+action\s+(?:is\s+)?required|kaffaltiin\b.{0,40}\bmilkaa['’]?inaan\s+raawwatame|tarkaanfiin\s+dabalataa\s+hin\s+barbaachisu)\b/i.test(
       lower
     ) &&
-    !/\b(trc20|erc20|gift\s*card|wallet\s*address|registration\s*fee|processing\s*fee|verification\s*fee|stamp\s*duty|release\s*fee|refundable\s*(?:\$\d+\s*)?(?:fee|deposit)|otp|pin|password|suspended)\b/i.test(
+    !/\b(trc20|erc20|gift\s*card|wallet\s*address|registration\s*fee|processing\s*fee|verification\s*fee|stamp\s*duty|release\s*fee|refundable\s*(?:\$\d+\s*)?(?:fee|deposit)|kaffaltii\s*(?:galmee|duraa|mirkaneessaa)|otp|pin|password|suspended)\b/i.test(
       lower
     );
 
   // 5. Payment requests (explicit fee/invoice/transfer/wallet payment instructions without job/investment/receipt confirmation context)
   if (
     !looksLikeLegitConfirmation &&
-    /\b(invoice|payment\s*request|send\s*(?:money|payment|funds)|pay\s*(?:now|fee|deposit|a\s*\$\d+)|wire\s*transfer|wallet\s*address|trc20|erc20|gift\s*card|overdue\s*(?:bill|fee|balance)|clearance\s*fee|delivery\s*fee|customs\s*fee|verification\s*fee|release\s*fee|stamp\s*duty)\b/i.test(
+    /\b(invoice|payment\s*request|send\s*(?:money|payment|funds)|pay\s*(?:now|fee|deposit|a\s*\$\d+)|wire\s*transfer|wallet\s*address|trc20|erc20|gift\s*card|overdue\s*(?:bill|fee|balance)|clearance\s*fee|delivery\s*fee|customs\s*fee|verification\s*fee|release\s*fee|stamp\s*duty|kaffaltii\s+(?:ergi|raawwadhu|galmee|mirkaneessaa|hiikuu))\b/i.test(
       lower
     )
   ) {

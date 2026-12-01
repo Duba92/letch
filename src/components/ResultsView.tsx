@@ -386,11 +386,11 @@ export function ResultsView({
           <h3 className="text-lg font-bold text-slate-900 mb-2">
             {t.results.whatFoundTitle}
           </h3>
-          <p className="text-slate-700 text-base leading-relaxed">
+          <p className="text-slate-700 text-base leading-relaxed break-words">
             {report.summary}
           </p>
           {report.risk_rationale && (
-            <p className="mt-2.5 text-sm text-slate-600 leading-relaxed">
+            <p className="mt-2.5 text-sm text-slate-600 leading-relaxed break-words">
               <strong className="text-slate-800">{t.results.riskRationaleLabel}:</strong>{' '}
               {report.risk_rationale}
             </p>
@@ -399,14 +399,14 @@ export function ResultsView({
           <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
               {report.verified_evidence.length > 0 ? (
-                <ul className="space-y-2 text-sm text-slate-700 leading-relaxed">
+                <ul className="space-y-2 text-sm text-slate-700 leading-relaxed break-words">
                   {report.verified_evidence.map((item, idx) => (
                     <li key={idx} className="flex items-start gap-2">
                       <CheckCircle2
                         className="w-4 h-4 text-emerald-600 mt-0.5 shrink-0"
                         aria-hidden="true"
                       />
-                      <span>{item}</span>
+                      <span className="min-w-0 break-words">{item}</span>
                     </li>
                   ))}
                 </ul>
@@ -421,9 +421,9 @@ export function ResultsView({
               <p className="text-xs font-bold text-slate-700 mb-2">
                 {t.results.couldNotVerifyLabel}
               </p>
-              <ul className="space-y-2 text-sm text-slate-600 leading-relaxed">
+              <ul className="space-y-2 text-sm text-slate-600 leading-relaxed break-words">
                 {report.unverified_information.map((item, idx) => (
-                  <li key={idx}>• {item}</li>
+                  <li key={idx} className="break-words">• {item}</li>
                 ))}
               </ul>
             </div>
@@ -481,7 +481,7 @@ export function ResultsView({
               {report.suspicious_indicators.map((item, idx) => (
                 <li
                   key={idx}
-                  className="p-3.5 rounded-xl border border-amber-200/80 bg-amber-50/40"
+                  className="p-3.5 rounded-xl border border-amber-200/80 bg-amber-50/40 break-words"
                 >
                   {item}
                 </li>

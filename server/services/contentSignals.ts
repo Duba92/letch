@@ -111,7 +111,8 @@ export function detectDeterministicContentSignals(
     /\b(clear|release|unlock)\s*(?:your|the)?\s*(?:package|parcel|shipment|funds|payment|payout|transfer|winnings|inheritance)\b.{0,50}\b(pay|send|transfer|fee|money|deposit|duty|tax)\b/i.test(
       content
     ) ||
-    /\b(kaffaltii\s*(?:galmee|duraa|qophii|mirkaneessaa))\b/i.test(content)
+    /\b(kaffaltii\s*(?:galmee|duraa|qophii|mirkaneessaa|hiikuu))\b/i.test(content) ||
+    /\b(ergi|kaffali|galchi)\b.{0,45}\b(kaffaltii\s*(?:galmee|duraa|mirkaneessaa|hiikuu))\b/i.test(content)
   ) {
     signals.push({
       code: 'UPFRONT_ADVANCE_FEE',
@@ -130,9 +131,10 @@ export function detectDeterministicContentSignals(
       content
     ) ||
     /\b(\d{2,4}%\s*(?:daily|weekly|guaranteed\s*return|roi))\b/i.test(content) ||
-    /\b(won\s*(?:a|the)?\s*(?:prize|lottery|jackpot|grant)|unclaimed\s*(?:funds|inheritance|prize))\b/i.test(
+    /\b(won\s*(?:a|the)?\s*(?:prize|lottery|jackpot|grant)|unclaimed\s*(?:funds|inheritance|prize)|bu['’]?aa\s+wabii|badhaasa\s+guddaa\s+mo['’]?atte)\b/i.test(
       content
-    )
+    ) ||
+    /\d{2,4}%\s*(?:torban|guyyaa)/i.test(content)
   ) {
     signals.push({
       code: 'UNREALISTIC_GUARANTEED_RETURNS',
@@ -194,7 +196,10 @@ export function detectDeterministicContentSignals(
     /\b(usdt|trc20|erc20|bitcoin|btc|ethereum|eth|gift\s*card|itunes\s*card|steam\s*card|western\s*union|moneygram)\b.{0,45}\b(pay|send|transfer|deposit|fee|wallet|address)\b/i.test(
       content
     ) ||
-    /\b(pay|send|transfer|deposit)\b.{0,50}\b(usdt|trc20|erc20|bitcoin|btc|gift\s*card|crypto\s*wallet|mobile\s*money|telebirr|m[- ]?pesa|cashapp|zelle|venmo)\b/i.test(
+    /\b(pay|send|transfer|deposit)\b.{0,50}\b(usdt|trc20|erc20|bitcoin|btc|gift\s*card|crypto\s*wallet|mobile\s*money|telebirr|cbe\s*birr|m[- ]?pesa|cashapp|zelle|venmo)\b/i.test(
+      content
+    ) ||
+    /\b(usdt|trc20|erc20|bitcoin|btc|kiriiptoo|telebirr|cbe\s*birr|m[- ]?pesa)\b.{0,45}\b(ergi|kaffali|galchi)\b/i.test(
       content
     )
   ) {

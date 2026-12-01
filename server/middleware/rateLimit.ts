@@ -158,6 +158,7 @@ export interface ClientIpResolution {
   key: string;
   source:
     | 'vercel-forwarded-for'
+    | 'vercel-real-ip'
     | 'express-req-ip'
     | 'forwarded-rightmost'
     | 'socket'
@@ -185,7 +186,7 @@ export function extractClientIp(
   const platform = options?.platform ?? detectDeploymentPlatform();
 
   if (trustEnabled) {
-    // 1. On Vercel, prefer Vercel's documented edge-set header which cannot be spoofed by end users
+    // 1. On Vercel, prefer Vercel's documented edge-set headers which cannot be spoofed by end users
     if (platform === 'vercel') {
       const vercelIp = parseForwardedHeaderRightmost(
         req.headers?.['x-vercel-forwarded-for'],
@@ -193,6 +194,13 @@ export function extractClientIp(
       );
       if (vercelIp) {
         return { ip: vercelIp, key: vercelIp, source: 'vercel-forwarded-for' };
+      }
+
+      const rawRealIp = req.headers?.['x-real-ip'];
+      const realIpCandidate = Array.isArray(rawRealIp) ? rawRealIp[0] : rawRealIp;
+      const vercelRealIp = normalizeAndValidateIp(realIpCandidate);
+      if (vercelRealIp) {
+        return { ip: vercelRealIp, key: vercelRealIp, source: 'vercel-real-ip' };
       }
     }
 
@@ -790,11 +798,31 @@ export function createRateLimiter(options?: {
   return createRateLimiterWithHealth(options).middleware;
 }
 
+export function buildContentSecurityPolicy(
+  isProd = process.env.NODE_ENV === 'production'
+): string {
+  const connectSrc = isProd ? "connect-src 'self'" : "connect-src 'self' ws: wss:";
+  return [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "form-action 'self'",
+    "script-src 'self'",
+    "script-src-attr 'none'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    connectSrc,
+    "frame-ancestors 'self' https://*.google.com https://localhost.corp.google.com:26001",
+  ].join('; ');
+}
+
 export function applySecurityHeaders(
   _req: Request,
   res: Response,
   next: NextFunction
 ): void {
+  res.setHeader('Content-Security-Policy', buildContentSecurityPolicy());
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-DNS-Prefetch-Control', 'off');
@@ -829,10 +857,13 @@ export function normalizeAllowedOrigin(rawOrigin: string): string | null {
   }
 }
 
-export function createCorsMiddleware(allowedOrigins?: string[]) {
+export function createCorsMiddleware(
+  allowedOrigins?: string[],
+  env: NodeJS.ProcessEnv = process.env
+) {
   const rawList =
     allowedOrigins ??
-    (process.env.ALLOWED_ORIGINS ?? '')
+    (env.ALLOWED_ORIGINS ?? '')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
@@ -845,12 +876,33 @@ export function createCorsMiddleware(allowedOrigins?: string[]) {
     }
   }
 
-  const appUrl = process.env.APP_URL ? stripOuterQuotes(process.env.APP_URL) : '';
-  if (appUrl && appUrl !== 'MY_APP_URL') {
-    try {
-      configuredOrigins.add(new URL(appUrl).origin.toLowerCase());
-    } catch {
-      // Ignore malformed APP_URL placeholder
+  if (allowedOrigins === undefined) {
+    const appUrl = env.APP_URL ? stripOuterQuotes(env.APP_URL) : '';
+    if (appUrl && appUrl !== 'MY_APP_URL') {
+      const normalizedAppUrl = normalizeAllowedOrigin(appUrl);
+      if (normalizedAppUrl) {
+        configuredOrigins.add(normalizedAppUrl);
+      }
+    }
+
+    if (env.VERCEL === '1' || Boolean(env.VERCEL_ENV)) {
+      const vercelHosts = [
+        env.VERCEL_URL,
+        env.VERCEL_BRANCH_URL,
+        env.VERCEL_PROJECT_PRODUCTION_URL,
+      ];
+      for (const rawHost of vercelHosts) {
+        if (!rawHost) continue;
+        const clean = stripOuterQuotes(rawHost);
+        if (!clean || /\s/.test(clean)) continue;
+        const candidate = /^https?:\/\//i.test(clean)
+          ? clean
+          : `https://${clean}`;
+        const normalized = normalizeAllowedOrigin(candidate);
+        if (normalized) {
+          configuredOrigins.add(normalized);
+        }
+      }
     }
   }
 

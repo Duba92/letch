@@ -41,12 +41,16 @@ Available in **English** and **Afaan Oromoo**, LetCheck pairs **zero-crawl URL &
 
 ```text
 ├── LICENSE                            # MIT License for LetCheck source code
-├── README.md                          # Judge & developer documentation
+├── README.md                          # Judge, security & deployment documentation
 ├── walkthrough.md                     # Security audit summary, dependency audit & PoC verification
-├── server.ts                          # Express app factory (createApp), Zod validation & server entry
+├── vercel.json                        # Vercel Hobby rewrites, static asset caching & edge CSP headers
+├── api/
+│   └── index.ts                       # Vercel Serverless Function entrypoint (exports Express app)
+├── server.ts                          # Local dev (Vite middleware) & standalone Node HTTP runner
 ├── server/
+│   ├── app.ts                         # Shared Express API factory (createApp) & Zod route validation
 │   ├── middleware/
-│   │   └── rateLimit.ts               # Trusted-proxy IP extraction, Upstash/memory stores, CORS & headers
+│   │   └── rateLimit.ts               # Vercel/proxy IP extraction, Upstash/memory stores, CORS & CSP
 │   └── services/
 │       ├── adviceEngine.ts            # Context-gated bilingual safety & recovery synthesizer
 │       ├── checkOrchestrator.ts       # Auto, URL, and text verification pipelines
@@ -54,7 +58,7 @@ Available in **English** and **Afaan Oromoo**, LetCheck pairs **zero-crawl URL &
 │       ├── contentSignals.ts          # Advance-fee, OTP, task-scam, XSS, prompt-injection & secret redaction
 │       ├── geminiAnalyzer.ts          # @google/genai structured analyzer (12s timeout, schema validation)
 │       ├── riskEngine.ts              # Deterministic classification & risk rationale engine
-│       ├── threatIntel.ts             # OpenPhish, PhishStats, URLhaus, Google DNS (+ optional Safe Browsing)
+│       ├── threatIntel.ts           # OpenPhish, PhishStats, URLhaus, Google DNS (+ optional Safe Browsing)
 │       └── urlAnalyzer.ts             # Zero-crawl PSL (tldts), defanged/bare URL extraction & SSRF blocking
 ├── src/
 │   ├── App.tsx                        # Main React 19 SPA (Checker & Be Know routing)
@@ -67,7 +71,7 @@ Available in **English** and **Afaan Oromoo**, LetCheck pairs **zero-crawl URL &
 │   ├── i18n/translations.ts           # Complete English & Afaan Oromoo UI copy
 │   └── types/letcheck.ts              # Shared TypeScript contracts
 └── tests/
-    └── letcheck.test.ts               # 31 automated unit, security, HTTP, Upstash & benchmark tests
+    └── letcheck.test.ts               # 35 automated unit, security, CSP, Vercel, Upstash & benchmark tests
 ```
 
 ---
@@ -76,13 +80,18 @@ Available in **English** and **Afaan Oromoo**, LetCheck pairs **zero-crawl URL &
 
 All metrics below are measured directly from the repository test suite (`npm test`) and dependency scanner (`bun audit`):
 
-- **Automated Test Suite**: **31 total — 31 passing, 0 failing, 0 skipped**.
-- **30-Case Labelled Evaluation Benchmark (`Test 27`)**:
+- **Automated Test Suite**: **35 total — 35 passing, 0 failing, 0 skipped**.
+- **Dataset A — 30-Case Core Labelled Benchmark (`Test 27`)**:
   - `N = 30` (`15` scam/phishing positives, `15` legitimate/benign negatives)
   - `TP = 15`, `FP = 0`, `TN = 15`, `FN = 0`
   - **Precision**: `100.0%` | **Recall**: `100.0%` | **False Positive Rate**: `0.0%` | **False Negative Rate**: `0.0%`
   - **Simulated External API Failure Recovery**: `4 / 4` outage scenarios (`100.0%` fallback success)
-  - *(Note: Benchmark reflects LetCheck's curated deterministic + stubbed-provider regression corpus; real-world zero-day recall remains bounded by external threat-feed coverage and LetCheck's zero-crawl privacy model.)*
+- **Dataset B — 16-Case Extended Multilingual & Edge-Case Benchmark (`Test 33`)**:
+  - Covers **Afaan Oromoo** scams/blessings/receipts, **legitimate payment notices**, **URL brand impersonation**, and **URLhaus/HTML-injection malicious inputs**:
+  - `N = 16` (`8` positives, `8` negatives)
+  - `TP = 8`, `FP = 0`, `TN = 8`, `FN = 0`
+  - **Precision**: `100.0%` | **Recall**: `100.0%` | **False Positive Rate**: `0.0%` | **False Negative Rate**: `0.0%`
+  - *(Note: Benchmarks reflect LetCheck's curated deterministic + stubbed-provider regression corpora; real-world zero-day recall remains bounded by external threat-feed coverage and LetCheck's zero-crawl privacy model.)*
 - **Dependency Security Audit (`bun audit`)**: **0 known vulnerabilities** across **264 scanned packages**.
 
 ---
@@ -101,7 +110,7 @@ All metrics below are measured directly from the repository test suite (`npm tes
 
 ## API Endpoints
 
-All `/api/*` routes enforce a `32kb` JSON limit, ASCII control-character stripping, origin-aware CORS, security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-DNS-Prefetch-Control: off`, `Cache-Control: no-store`, disabled `x-powered-by`), and a per-IP sliding-window rate limit (**30 requests / 60s**).
+All routes enforce security headers (`Content-Security-Policy` with `script-src 'self'`, `script-src-attr 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, and preview-scoped `frame-ancestors`, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-DNS-Prefetch-Control: off`, `Permissions-Policy`, `Cache-Control: no-store`, and disabled `x-powered-by`), while `/api/*` enforces a `32kb` JSON limit, ASCII control-character stripping, origin-aware CORS, and a per-IP sliding-window rate limit (**30 requests / 60s**).
 
 - `GET /api/health` — Returns service status, non-secret capability flags, and live rate-limiter / Upstash Redis connectivity status (`CONNECTED`, `AUTHENTICATION_ERROR`, `DISCONNECTED`, `CONFIGURED`, or `NOT_CONFIGURED`).
 - `POST /api/check` — Auto-classifies `{ content, language }` and runs the full verification pipeline.
@@ -119,15 +128,19 @@ LetCheck requires **zero paid services** or Google Cloud billing. Copy `.env.exa
 | --- | --- | --- |
 | `GEMINI_API_KEY` | Recommended (Free Tier) | Enables Gemini structured plain-language interpretation & tailored advice (`gemini-4-hydrogen` with `gemini-3.1-flash-lite` fallback, 12s timeout). |
 | `URLHAUS_AUTH_KEY` | Optional (Free Registration) | Enables abuse.ch URLhaus URL and host malware checks. |
-| `UPSTASH_REDIS_REST_URL` | Optional (Free Tier) | Upstash HTTPS REST endpoint for shared multi-instance rate limiting. |
-| `UPSTASH_REDIS_REST_TOKEN` | Optional (Free Tier) | Standard **read-write** Bearer token for `UPSTASH_REDIS_REST_URL`. Falls back cleanly to in-memory rate limiting if missing or unauthenticated. |
-| `TRUST_PROXY` | Optional | Configures Express `trust proxy` (`1` on Cloud Run/Vercel; `true` is safely clamped to `1` to prevent `X-Forwarded-For` spoofing). |
-| `APP_URL` / `ALLOWED_ORIGINS` | Optional | Strict origin allowlist (`https://host` with no `*`, paths, or trailing slashes) for CORS policy. |
-| `NODE_ENV` / `PORT` | Optional | Runtime mode (`production` serves `dist/`) and HTTP port (default `3000`). |
+| `UPSTASH_REDIS_REST_URL` | Recommended on Vercel (Free Tier) | Upstash HTTPS REST endpoint for shared sliding-window rate limiting across serverless invocations. |
+| `UPSTASH_REDIS_REST_TOKEN` | Recommended on Vercel (Free Tier) | Standard **read-write** Bearer token for `UPSTASH_REDIS_REST_URL`. Falls back cleanly to in-memory rate limiting if missing or unauthenticated. |
+| `TRUST_PROXY` | Optional | Configures Express `trust proxy` (auto-defaults to `1` on Vercel; `true` is safely clamped to `1` to prevent `X-Forwarded-For` spoofing). |
+| `APP_URL` / `ALLOWED_ORIGINS` | Optional | Strict origin allowlist (`https://host` with no `*`, paths, or trailing slashes). On Vercel, `VERCEL_URL`, `VERCEL_BRANCH_URL`, and `VERCEL_PROJECT_PRODUCTION_URL` are allowlisted automatically. |
+| `NODE_ENV` / `PORT` | Local / Standalone Only | Runtime mode (`production` serves `dist/`) and HTTP port (`3000`) when running `server.ts` locally. |
+
+Never use `VITE_` prefixes for API keys or Upstash tokens—all external API calls and secrets stay server-side inside Express (`server/app.ts` and `api/index.ts`).
 
 ---
 
-## Quick Start & Deployment
+## Quick Start & Vercel Hobby Deployment (Zero Cost)
+
+### Local Development
 
 Prerequisites: **Node.js 22+** and `npm`.
 
@@ -140,11 +153,28 @@ npm run dev      # Starts Express API + Vite dev server on http://localhost:3000
 Run verification & production build:
 
 ```bash
-npm test         # Runs all 31 automated & benchmark tests
+npm test         # Runs all 35 automated, Vercel, Upstash & benchmark tests
 npm run lint     # TypeScript type-check (tsc --noEmit)
 npm run build    # Builds Vite production bundle to dist/
 NODE_ENV=production npm start
 ```
+
+### Deploy to Vercel Hobby (Free Plan via GitHub)
+
+1. Push this repository to **GitHub**.
+2. Open **Vercel** -> **Add New Project** -> import the GitHub repository.
+3. Verify project build settings (auto-detected from `vercel.json`):
+   - **Framework Preset**: `Vite`
+   - **Build Command**: `npm run build`
+   - **Output Directory**: `dist`
+   - **Install Command**: `npm install`
+   - **Node.js Version**: `22.x`
+4. Under **Project Settings -> Environment Variables**, configure **Production** and **Preview**:
+   - `GEMINI_API_KEY`
+   - `UPSTASH_REDIS_REST_URL`
+   - `UPSTASH_REDIS_REST_TOKEN`
+   - *(Optional)* `URLHAUS_AUTH_KEY`, `ALLOWED_ORIGINS` (only if attaching extra external frontend origins), `TRUST_PROXY=1`
+5. Click **Deploy**, then open `https://<your-project>.vercel.app/api/health` to verify `status: "ok"`, `capabilities.gemini: true`, and `rateLimit.redisStatus: "CONNECTED"`.
 
 ---
 
@@ -152,7 +182,7 @@ NODE_ENV=production npm start
 
 - **OpenPhish Community Feed**: Used for non-commercial safety checks (15-minute cache); commercial usage requires an OpenPhish Commercial license or disabling `OpenPhishProvider`.
 - **Zero-Crawl Privacy Scope**: LetCheck never fetches submitted pages, so live webpage DOMs, JS-obfuscated redirects, business registry filings, and brand-new zero-day scams may not appear in reputation feeds yet.
-- **Distributed Rate Limiting**: In `in_memory_fallback` mode if `UPSTASH_REDIS_REST_TOKEN` returns an authentication error or is unconfigured; providing a matching read-write Upstash REST token enables shared multi-instance limiting automatically.
+- **Vercel Serverless Hobby Constraints**: Serverless invocations do not share long-lived process memory across cold starts, so `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` are strongly recommended for shared rate limiting; the OpenPhish 15-minute cache is per warm function instance. Function `maxDuration` is capped at `30` seconds in `vercel.json`.
 
 ## License
 
