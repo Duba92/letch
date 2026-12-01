@@ -37,6 +37,7 @@ export type ProviderCheckStatus =
   | 'checked_clean'
   | 'unavailable'
   | 'error'
+  | 'not_checked'
   | 'skipped';
 
 export interface ThreatIntelCheckResult {
@@ -46,11 +47,13 @@ export interface ThreatIntelCheckResult {
   threatTypes: string[];
   details: string;
   checkedAt: string;
+  rawDnsStatus?: number;
+  dnsRecords?: string[];
 }
 
 export interface UrlStructureFinding {
   code: string;
-  severity: 'critical' | 'high' | 'medium' | 'info';
+  severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
   title: string;
   detail: string;
 }
@@ -59,6 +62,11 @@ export interface UrlAnalysisSummary {
   rawInput: string;
   normalizedUrl: string | null;
   hostname: string | null;
+  registeredDomain?: string | null;
+  subdomain?: string | null;
+  publicSuffix?: string | null;
+  isReservedDomain?: boolean;
+  reservedDomainType?: 'example' | 'test' | 'invalid' | 'internal' | null;
   scheme: string | null;
   isValidPublicUrl: boolean;
   validationError?: string;
@@ -85,13 +93,16 @@ export interface PracticalAdviceSections {
 export interface AnalysisSourceItem {
   name: string;
   type: 'threat_intel' | 'url_analyzer' | 'content_engine' | 'ai_interpreter';
-  status: 'checked' | 'threat_found' | 'unavailable' | 'failed';
+  status: 'checked' | 'threat_found' | 'unavailable' | 'failed' | 'not_checked';
+  verdictLabel?: 'MATCH' | 'NO MATCH' | 'ERROR' | 'UNAVAILABLE' | 'NOT CHECKED' | 'CHECKED';
+  checkedAt?: string;
   note: string;
 }
 
 export interface AnalysisReport {
   status: RiskClassification;
   risk_level: RiskLevel;
+  risk_rationale?: string;
   summary: string;
   verified_evidence: string[];
   suspicious_indicators: string[];

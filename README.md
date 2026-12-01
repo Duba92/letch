@@ -1,236 +1,159 @@
 # LetCheck — Check Before You Trust
 
-LetCheck is an AI-assisted online scam detection and practical safety advice web application built for everyday internet users—including job seekers, freelancers, students, and beginners navigating online earning platforms.
+**LetCheck** is a zero-cost, evidence-based online safety checking platform built to help everyday and inexperienced internet users verify suspicious links, online job offers, SMS/WhatsApp/Telegram messages, emails, investment pitches, and payment requests *before* losing money or exposing personal credentials.
 
-Users paste any suspicious link, message, job offer, freelance pitch, investment offer, or payment request into a single universal input box. LetCheck automatically classifies the submission, inspects URLs without ever visiting them, queries available threat-intelligence feeds, separates **verified evidence**, **suspicious indicators**, and **unverified claims**, and returns plain-language safety and incident-recovery guidance in **English** and **Afaan Oromo**.
+Available in **English** and **Afaan Oromoo**, LetCheck pairs **zero-crawl URL & Public Suffix List (PSL) structural analysis**, **multi-source threat intelligence**, and **deterministic scam heuristics** with **structured Gemini plain-language explanations**—while strictly distinguishing **verified facts**, **suspicious indicators**, and **unverified claims**.
 
-## Key Capabilities
+---
 
-- **Single Universal Input with Auto-Detection**: Automatically identifies standalone website URLs, SMS/WhatsApp/Telegram/email messages, online/remote job offers, freelance offers, scholarships, investment offers, online business pitches, and payment requests (`POST /api/check`). Typed endpoints (`/api/check-url`, `/api/check-message`, `/api/check-opportunity`) are also exposed by the API.
-- **Zero-Crawl URL Analysis**: Parses URL syntax locally, checks for brand impersonation, raw IP literals, Punycode/IDN homographs, `@` credential tricks, URL shorteners, non-standard ports, redirect query parameters, and dangerous schemes (`javascript:`, `data:`, `vbscript:`, `file:`), and blocks private/loopback/link-local metadata targets (SSRF protection) without ever fetching or opening submitted URLs.
-- **Modular Threat Intelligence**:
-  - **Built-in keyless feeds**: OpenPhish Live Feed (15-minute in-memory cache), PhishStats Threat API, and Google Public DNS-over-HTTPS (`dns.google`).
-  - **Optional keyed integrations**: Google Safe Browsing API v4 (`GOOGLE_SAFE_BROWSING_API_KEY`) and abuse.ch URLhaus API (`URLHAUS_AUTH_KEY`), automatically activated when their server environment variables are configured.
-  - **No fabricated verification**: Unreachable or unconfigured providers are reported as unavailable/unverified rather than clean.
-- **Deterministic Risk Engine**: Final classifications (`MALICIOUS`, `SUSPICIOUS`, `NO KNOWN THREAT`, `UNKNOWN`) and risk levels (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`, `UNKNOWN`) are computed deterministically on the backend—never delegated solely to an LLM.
-- **Practical Advice & Incident Triage**: Provides clear **Do NOT do**, **Do this instead**, **How to double-check**, and recovery steps for **I clicked a link**, **I already paid money**, and **I shared a password, PIN, or OTP** (`POST /api/generate-advice`).
-- **Bilingual Support & Be Know Guide**: Full **English** (`en`) and **Afaan Oromo** (`om`) support, plus a dedicated **Be Know** reference page covering how LetCheck works, risk levels, and privacy protections.
+## Why LetCheck Is Different From Chatbots & Basic URL Checkers
+
+| Ordinary AI Chatbot | Basic URL Checker | **LetCheck** |
+| --- | --- | --- |
+| Cannot verify live threat lists natively | Only accepts raw URLs (misses scam texts & jobs) | **Universal Auto-Detection** for URLs, SMS/WhatsApp/Telegram/Email, jobs, freelance, crypto, & payments |
+| May hallucinate domain ownership or safety | Shows raw blocklist match with no action plan | **Deterministic Risk Engine** separates observed facts, heuristics, & what could *not* be verified |
+| Often gives generic "be careful" replies | Cryptic hashes or scores for security experts | **Plain-Language & Context-Gated Recovery Steps** (*"I clicked"*, *"I paid"*, *"I shared OTP/PIN"*) |
+| Fails silently or guesses when unsure | May treat DNS or timeouts as clean | **Honest Uncertainty (`UNKNOWN`)** when feeds fail or details are too brief—never fakes safe |
+| English-only | English-only | **Full Bilingual UX & Explanations**: English & Afaan Oromoo |
+
+---
+
+## Core Capabilities
+
+- **Single Universal Input (`POST /api/check`)**: Paste any suspicious link (including defanged `hxxps://...` or bare domains in messages), job pitch, payment release notice, or SMS/WhatsApp/email. LetCheck auto-classifies the submission while preserving benign blessings, general advice, and legitimate payment receipts from false alarms.
+- **Zero-Crawl URL & PSL Domain Inspection**: Uses `tldts` (Mozilla Public Suffix List) to parse registered domains across multi-part suffixes (`.co.uk`, `.co.ke`), detect IANA RFC 2606/6761 reserved domains (`example.com`, `.test`, `.invalid`), catch boundary-aware brand impersonation, Punycode/IDN homographs, raw IP URLs, `@` credential tricks, URL shorteners, redirect parameters, and non-standard ports, and block SSRF targets (loopback, private CIDRs, link-local metadata, IPv4-mapped IPv6, CGNAT, wildcard DNS-rebinding domains) without ever visiting target URLs.
+- **Multi-Source Free Threat Intelligence**:
+  - **OpenPhish Community Live Feed** (15-minute server cache)
+  - **PhishStats Threat API** (exact URL & host-verified lookups without query-string false positives)
+  - **abuse.ch URLhaus API** (`URLHAUS_AUTH_KEY`)
+  - **Google Public DNS-over-HTTPS** (`dns.google`, checking `NOERROR`, `NXDOMAIN`, empty answers, `SERVFAIL`, and private-IP rebinding—strictly separated from phishing reputation feeds)
+  - *(Optional `GOOGLE_SAFE_BROWSING_API_KEY` supported if provided; zero paid APIs or Google Cloud Web Risk required.)*
+- **Deterministic Risk Classification & Source Strip**:
+  - **`MALICIOUS` (`CRITICAL`)**: Confirmed match from one or more trusted threat-intelligence feeds.
+  - **`SUSPICIOUS` (`HIGH` / `MEDIUM`)**: Strong structural phishing indicators, active script/XSS payloads, prompt-injection manipulation attempts, upfront/refundable/payment-release fee demands, OTP/PIN harvesting, or irreversible payment asks.
+  - **`NO KNOWN THREAT` (`LOW`)**: Completed checks found no listed threats or red flags—explicitly noting that this is **not a guarantee of safety** and HTTPS does not prove legitimacy.
+  - **`UNKNOWN` (`UNKNOWN`)**: Insufficient details, reserved example domains (`example.com`), or unavailable external feeds/AI needed to verify reliably.
+- **Evidence Preservation & Context-Aware Incident Recovery**: Advises saving screenshots, sender handles, and transaction IDs *before* blocking/deleting, and adapts **Already clicked, paid, or shared information?** tabs and recommendations (`POST /api/generate-advice`) specifically to the detected risk and category.
+
+---
 
 ## Architecture
 
 ```text
 ├── LICENSE                            # MIT License for LetCheck source code
-├── README.md                          # Project & API documentation
-├── server.ts                          # Express app factory (createApp), API routes & static/Vite server
+├── README.md                          # Judge & developer documentation
+├── walkthrough.md                     # Security audit summary, dependency audit & PoC verification
+├── server.ts                          # Express app factory (createApp), Zod validation & server entry
 ├── server/
 │   ├── middleware/
-│   │   └── rateLimit.ts               # Trusted-proxy IP extraction, memory/Upstash stores & security headers
+│   │   └── rateLimit.ts               # Trusted-proxy IP extraction, Upstash/memory stores, CORS & headers
 │   └── services/
-│       ├── adviceEngine.ts            # Bilingual practical & recovery advice synthesizer
+│       ├── adviceEngine.ts            # Context-gated bilingual safety & recovery synthesizer
 │       ├── checkOrchestrator.ts       # Auto, URL, and text verification pipelines
-│       ├── contentClassifier.ts       # Automatic category detection for universal input
-│       ├── contentSignals.ts          # Deterministic scam signal detection & secret redaction
-│       ├── geminiAnalyzer.ts          # @google/genai structured JSON analyzer + Zod validation
-│       ├── riskEngine.ts              # Deterministic 4-level risk classification engine
-│       ├── threatIntel.ts             # OpenPhish, PhishStats, Google DNS, Safe Browsing & URLhaus
-│       └── urlAnalyzer.ts             # Non-crawling URL structural & SSRF analyzer
+│       ├── contentClassifier.ts       # Auto category classifier (excludes clean card/subscription receipts)
+│       ├── contentSignals.ts          # Advance-fee, OTP, task-scam, XSS, prompt-injection & secret redaction
+│       ├── geminiAnalyzer.ts          # @google/genai structured analyzer (12s timeout, schema validation)
+│       ├── riskEngine.ts              # Deterministic classification & risk rationale engine
+│       ├── threatIntel.ts             # OpenPhish, PhishStats, URLhaus, Google DNS (+ optional Safe Browsing)
+│       └── urlAnalyzer.ts             # Zero-crawl PSL (tldts), defanged/bare URL extraction & SSRF blocking
 ├── src/
-│   ├── App.tsx                        # Main React application (Checker & Be Know routing)
+│   ├── App.tsx                        # Main React 19 SPA (Checker & Be Know routing)
 │   ├── components/
-│   │   ├── BeKnowPage.tsx             # Dedicated How It Works, Risk Levels & Privacy page
-│   │   ├── CheckerForm.tsx            # Single universal input & collapsible "See an example"
-│   │   ├── Header.tsx                 # Top bar with brand & Be Know button
-│   │   └── ResultsView.tsx            # Plain-language risk report & incident triage UI
-│   ├── data/examples.ts               # English & Afaan Oromo sample scenarios
-│   ├── i18n/translations.ts           # English & Afaan Oromo UI copy
-│   └── types/letcheck.ts              # Shared TypeScript interfaces
+│   │   ├── BeKnowPage.tsx             # Dedicated How It Works, Risk Levels & Privacy guide
+│   │   ├── CheckerForm.tsx            # Single universal input, clear action & sample scenarios
+│   │   ├── Header.tsx                 # Brand & Be Know navigation bar
+│   │   └── ResultsView.tsx            # Risk banner, sources strip, rationale, recovery tabs & copy report
+│   ├── data/examples.ts               # Bilingual one-click demo scenarios
+│   ├── i18n/translations.ts           # Complete English & Afaan Oromoo UI copy
+│   └── types/letcheck.ts              # Shared TypeScript contracts
 └── tests/
-    └── letcheck.test.ts               # Automated Node test suite (node:test)
+    └── letcheck.test.ts               # 31 automated unit, security, HTTP, Upstash & benchmark tests
 ```
+
+---
+
+## Live Verification & Benchmark Results
+
+All metrics below are measured directly from the repository test suite (`npm test`) and dependency scanner (`bun audit`):
+
+- **Automated Test Suite**: **31 total — 31 passing, 0 failing, 0 skipped**.
+- **30-Case Labelled Evaluation Benchmark (`Test 27`)**:
+  - `N = 30` (`15` scam/phishing positives, `15` legitimate/benign negatives)
+  - `TP = 15`, `FP = 0`, `TN = 15`, `FN = 0`
+  - **Precision**: `100.0%` | **Recall**: `100.0%` | **False Positive Rate**: `0.0%` | **False Negative Rate**: `0.0%`
+  - **Simulated External API Failure Recovery**: `4 / 4` outage scenarios (`100.0%` fallback success)
+  - *(Note: Benchmark reflects LetCheck's curated deterministic + stubbed-provider regression corpus; real-world zero-day recall remains bounded by external threat-feed coverage and LetCheck's zero-crawl privacy model.)*
+- **Dependency Security Audit (`bun audit`)**: **0 known vulnerabilities** across **264 scanned packages**.
+
+---
+
+## Hackathon Demo Scenarios (7 Verified Scenarios)
+
+1. **Fake Remote Job Offer** (`SUSPICIOUS` / `HIGH`): High pay (`$45/hour`) + instant hire + refundable `$35` USDT registration fee via Telegram/WhatsApp.
+2. **Suspicious Phishing URL** (`SUSPICIOUS` / `HIGH`): `https://paypa1-account-restore.top/login?redirect=https://evil-collect.xyz` — triggers PayPal typosquat detection, `.top` high-abuse TLD, open redirect parameter, and live `NXDOMAIN` DNS check.
+3. **Legitimate Website** (`NO KNOWN THREAT` / `LOW`): `https://www.wikipedia.org` — clean OpenPhish, PhishStats, URLhaus, and DNS checks, with explicit caveat that *No Known Threat* is not a guarantee of safety.
+4. **Fake Payment Release Request** (`SUSPICIOUS` / `HIGH`): `$2,500 transfer release approved — pay $50 refundable verification and stamp duty fee via Zelle/gift card` — flagged via advance-fee release detection (`payment_request`).
+5. **Legitimate Payment Notification** (`NO KNOWN THREAT` / `LOW`): Monthly subscription receipt / card purchase alert with `No action is required` — excluded from false-positive warnings.
+6. **AI Provider Unavailable**: Clear scams/URLs are still caught deterministically (`SUSPICIOUS`), while ambiguous messages honestly degrade to `UNKNOWN` (`limited_local`) rather than guessing `NO KNOWN THREAT`.
+7. **Threat Intelligence Outage**: Even if `Google Public DNS Lookup` returns `NOERROR`, if OpenPhish/PhishStats/URLhaus fail or time out on a clean-looking URL, LetCheck returns `UNKNOWN`—never faking safety from DNS alone.
+
+---
 
 ## API Endpoints
 
-All `/api/*` endpoints accept JSON bodies up to `32kb`, enforce a sliding-window rate limit of **30 requests per 60 seconds** per validated client IP (`429 Too Many Requests` with `Retry-After` and `{ error, retryAfterSeconds }`), and return JSON errors (`400` validation/malformed JSON, `413` payload too large, `500` unexpected server error).
+All `/api/*` routes enforce a `32kb` JSON limit, ASCII control-character stripping, origin-aware CORS, security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-DNS-Prefetch-Control: off`, `Cache-Control: no-store`, disabled `x-powered-by`), and a per-IP sliding-window rate limit (**30 requests / 60s**).
 
-### `GET /api/health`
-Returns server liveness and non-secret capability flags.
-- **Response (`200 OK`)**:
-```json
-{
-  "status": "ok",
-  "service": "LetCheck API",
-  "capabilities": {
-    "gemini": true,
-    "openPhish": true,
-    "phishStats": true,
-    "googleDns": true,
-    "googleSafeBrowsing": false,
-    "urlhausConfigured": false
-  }
-}
-```
+- `GET /api/health` — Returns service status, non-secret capability flags, and live rate-limiter / Upstash Redis connectivity status (`CONNECTED`, `AUTHENTICATION_ERROR`, `DISCONNECTED`, `CONFIGURED`, or `NOT_CONFIGURED`).
+- `POST /api/check` — Auto-classifies `{ content, language }` and runs the full verification pipeline.
+- `POST /api/check-url` — URL structure, threat-intel, DNS, and Gemini pipeline (`{ url, language }`).
+- `POST /api/check-message` & `POST /api/check-opportunity` — Explicit text/opportunity pipelines (`{ content, subType, language, senderInfo }`).
+- `POST /api/generate-advice` — Refreshes situation-specific safety/recovery steps (`{ status, inputType, indicators, language, affectedScenario }`).
 
-### `POST /api/check`
-Primary endpoint used by the UI. Automatically classifies the submission as a URL or text category and runs the full verification pipeline.
-- **Request JSON**:
-```json
-{
-  "content": "string (required, trimmed 5..8000 chars)",
-  "subType": "optional InputSubType",
-  "language": "en | om (optional, default 'en')",
-  "senderInfo": "string (optional, max 240 chars)"
-}
-```
-- **Response (`200 OK`)**: Returns an `AnalysisReport`:
-```json
-{
-  "status": "MALICIOUS | SUSPICIOUS | NO KNOWN THREAT | UNKNOWN",
-  "risk_level": "CRITICAL | HIGH | MEDIUM | LOW | UNKNOWN",
-  "summary": "Plain-language summary",
-  "verified_evidence": ["..."],
-  "suspicious_indicators": ["..."],
-  "unverified_information": ["..."],
-  "recommended_actions": ["..."],
-  "actions_if_already_affected": ["..."],
-  "sources": [{ "name": "...", "type": "threat_intel | url_analyzer | content_engine | ai_interpreter", "status": "checked | threat_found | unavailable | failed", "note": "..." }],
-  "advice_details": {
-    "do_not_do": ["..."],
-    "do_this": ["..."],
-    "how_to_verify": ["..."],
-    "if_clicked_link": ["..."],
-    "if_paid_money": ["..."],
-    "if_shared_credentials": ["..."]
-  },
-  "metadata": {
-    "input_type": "website_url | sms | whatsapp | telegram | email | online_job | remote_work | freelance_offer | scholarship | investment_offer | online_business | payment_request | other_opportunity",
-    "language": "en | om",
-    "checked_at": "ISO-8601 timestamp",
-    "analysis_mode": "full | partial_verification | limited_local",
-    "extracted_urls": ["..."],
-    "url_analyses": [],
-    "threat_intel_checks": [],
-    "privacy_warning_triggered": false
-  }
-}
-```
+---
 
-### `POST /api/check-url`
-Runs the URL structure, threat-intelligence, and Gemini interpretation pipeline for a single URL.
-- **Request JSON**: `{ "url": "string (required, trimmed 3..2048 chars)", "language": "en | om (optional)" }`
-- **Response (`200 OK`)**: `AnalysisReport`
+## Environment Variables (100% Free-Only Setup)
 
-### `POST /api/check-message`
-Runs the text and embedded-URL pipeline for messages (`subType` defaults to `"sms"`).
-- **Request JSON**: `{ "content": "string (required, 5..8000 chars)", "subType": "InputSubType (optional)", "language": "en | om (optional)", "senderInfo": "string (optional, max 240 chars)" }`
-- **Response (`200 OK`)**: `AnalysisReport`
+LetCheck requires **zero paid services** or Google Cloud billing. Copy `.env.example` to `.env` for local runs (never commit secrets):
 
-### `POST /api/check-opportunity`
-Runs the text and embedded-URL pipeline for job, freelance, scholarship, investment, business, or payment offers (`subType` defaults to `"online_job"`).
-- **Request JSON**: `{ "content": "string (required, 5..8000 chars)", "subType": "InputSubType (optional)", "language": "en | om (optional)", "senderInfo": "string (optional, max 240 chars)" }`
-- **Response (`200 OK`)**: `AnalysisReport`
+| Variable | Status | Purpose |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Recommended (Free Tier) | Enables Gemini structured plain-language interpretation & tailored advice (`gemini-4-hydrogen` with `gemini-3.1-flash-lite` fallback, 12s timeout). |
+| `URLHAUS_AUTH_KEY` | Optional (Free Registration) | Enables abuse.ch URLhaus URL and host malware checks. |
+| `UPSTASH_REDIS_REST_URL` | Optional (Free Tier) | Upstash HTTPS REST endpoint for shared multi-instance rate limiting. |
+| `UPSTASH_REDIS_REST_TOKEN` | Optional (Free Tier) | Standard **read-write** Bearer token for `UPSTASH_REDIS_REST_URL`. Falls back cleanly to in-memory rate limiting if missing or unauthenticated. |
+| `TRUST_PROXY` | Optional | Configures Express `trust proxy` (`1` on Cloud Run/Vercel; `true` is safely clamped to `1` to prevent `X-Forwarded-For` spoofing). |
+| `APP_URL` / `ALLOWED_ORIGINS` | Optional | Strict origin allowlist (`https://host` with no `*`, paths, or trailing slashes) for CORS policy. |
+| `NODE_ENV` / `PORT` | Optional | Runtime mode (`production` serves `dist/`) and HTTP port (default `3000`). |
 
-### `POST /api/generate-advice`
-Generates situation-specific safety and recovery guidance without re-running threat lookups.
-- **Request JSON**:
-```json
-{
-  "status": "MALICIOUS | SUSPICIOUS | NO KNOWN THREAT | UNKNOWN",
-  "inputType": "InputSubType (optional, default 'other_opportunity')",
-  "indicators": ["string (max 15 items, 300 chars each)"],
-  "language": "en | om (optional)",
-  "affectedScenario": "clicked_link | paid_money | shared_credentials | none (optional)"
-}
-```
-- **Response (`200 OK`)**: `{ "ai_enhanced": boolean, "advice_details": PracticalAdviceSections, "recommended_actions": string[], "actions_if_already_affected": string[] }`
+---
 
-## Environment Variables
-
-LetCheck works immediately with **OpenPhish**, **PhishStats**, and **Google Public DNS** without additional keys. The backend reads the following environment variables (never store real secrets in git):
-
-| Variable | Required | Used In | Purpose |
-| --- | --- | --- | --- |
-| `GEMINI_API_KEY` | Recommended | `server/services/geminiAnalyzer.ts` | Enables Gemini structured interpretation (`gemini-4-hydrogen`). If absent, deterministic & threat-intel checks still run. |
-| `APP_URL` | Optional | `.env.example` | Public service URL injected at runtime. |
-| `PORT` | Optional | `server.ts` | HTTP listen port (default `3000`). |
-| `NODE_ENV` | Optional | `server.ts`, `rateLimit.ts` | Set to `production` to serve built `dist/` static files. |
-| `GOOGLE_SAFE_BROWSING_API_KEY` | Optional | `server/services/threatIntel.ts` | Enables Google Safe Browsing API v4 URL lookups (`threatMatches:find`). |
-| `URLHAUS_AUTH_KEY` | Optional | `server/services/threatIntel.ts` | Enables abuse.ch URLhaus API URL & host lookups (`Auth-Key` header). |
-| `TRUST_PROXY` | Optional | `server/middleware/rateLimit.ts` | Overrides Express `trust proxy` (`false`, `true`, hop integer e.g. `1`, or `loopback`). Defaults to `1` on Vercel (`VERCEL` / `VERCEL_ENV`) and Cloud Run (`K_SERVICE`), and `false` otherwise. |
-| `UPSTASH_REDIS_REST_URL` | Optional | `server/middleware/rateLimit.ts` | Upstash Redis REST endpoint for shared durable rate limiting in serverless/multi-instance deployments. |
-| `UPSTASH_REDIS_REST_TOKEN` | Optional | `server/middleware/rateLimit.ts` | Bearer token for `UPSTASH_REDIS_REST_URL`. |
-
-## Installation & Local Development
+## Quick Start & Deployment
 
 Prerequisites: **Node.js 22+** and `npm`.
 
-1. Install dependencies:
-   ```bash
-   npm install
-   ```
-2. Configure environment variables (optional for basic URL/DNS/deterministic checks, required for AI interpretation):
-   ```bash
-   cp .env.example .env
-   # Edit .env locally and set GEMINI_API_KEY (never commit .env)
-   ```
-3. Start the development server (Express API + Vite middleware):
-   ```bash
-   npm run dev
-   ```
-   Open `http://localhost:3000`.
-4. Run a local production build:
-   ```bash
-   npm run build
-   NODE_ENV=production npm start
-   ```
-
-## Vercel Deployment
-
-LetCheck exports `createApp()` from `server.ts` (and only binds a TCP port when `server.ts` is executed directly as the main entrypoint) so it can be hosted either as a long-running Node service (`npm run build && NODE_ENV=production npm start`) or adapted for Vercel:
-
-1. **Frontend build**: Set Build Command to `npm run build` and Output Directory to `dist`.
-2. **Backend API routing**: Mount `createApp()` from `server.ts` inside your Vercel Node/Express entrypoint (for example, `api/index.ts` exporting `createApp()`) and rewrite `/api/(.*)` to that serverless function so `/api/*` requests reach Express rather than the static SPA fallback.
-3. **Environment variables in Vercel Project Settings**:
-   - Add `GEMINI_API_KEY` (and optionally `GOOGLE_SAFE_BROWSING_API_KEY`, `URLHAUS_AUTH_KEY`).
-   - Add `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` so rate limiting uses a shared, durable Redis store across all serverless invocations instead of per-isolate memory.
-4. **Client IP trust on Vercel**: When `VERCEL=1` or `VERCEL_ENV` is set, LetCheck automatically prioritizes Vercel's edge-populated `x-vercel-forwarded-for` header rather than trusting client-supplied `X-Forwarded-For` prefixes.
-
-## Testing & Verification
-
-LetCheck uses Node's built-in test runner (`node:test` and `node:assert/strict`) executed via `tsx`:
-
 ```bash
-# Run the automated test suite
-npm test
-
-# Type-check TypeScript
-npm run lint
-
-# Build the production frontend bundle
-npm run build
+npm install
+cp .env.example .env
+npm run dev      # Starts Express API + Vite dev server on http://localhost:3000
 ```
 
-Latest verified test run (`npm test`): **20 total** — **20 passing**, **0 failing**, **0 skipped**.
+Run verification & production build:
 
-## Risk Classifications, Privacy & Security Limitations
+```bash
+npm test         # Runs all 31 automated & benchmark tests
+npm run lint     # TypeScript type-check (tsc --noEmit)
+npm run build    # Builds Vite production bundle to dist/
+NODE_ENV=production npm start
+```
 
-- **Risk Classifications**:
-  - `MALICIOUS` (`CRITICAL`): At least one trusted threat-intelligence provider confirmed a known threat match.
-  - `SUSPICIOUS` (`HIGH` / `MEDIUM`): Clear structural red flags (lookalike brand, raw IP URL, Punycode, `@` trick, dangerous scheme) or deterministic scam patterns (upfront fee, OTP/PIN harvesting, guaranteed profit claims, irreversible payment requests, prompt-injection phrasing).
-  - `NO KNOWN THREAT` (`LOW`): Completed checks found no listed threat or red flags—explicitly **not** a guarantee of safety for brand-new or private scams.
-  - `UNKNOWN` (`UNKNOWN`): Insufficient input or external verification providers/AI were unavailable so safety could not be confirmed.
-- **Privacy Practices**:
-  - No user accounts, cookies, or database persistence of submitted text or URLs.
-  - Detected OTP/PIN/password/CVV/seed-phrase assignments and card-like 13–19 digit sequences are masked (`[REDACTED_SENSITIVE_VALUE]` / `[REDACTED_NUMBER_SEQUENCE]`) before AI calls.
-  - Security headers (`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cache-Control: no-store`) are applied to all responses.
-- **Security & Platform Limitations**:
-  - **Zero Crawling**: Submitted URLs are never fetched or rendered; live page content and hidden redirects are not inspected.
-  - **No Registry Verification**: LetCheck does not verify company registrations, government licenses, or recruiter identities.
-  - **Client IP & Rate-Limiting Limitations**:
-    - Never blindly trusts leftmost `X-Forwarded-For` entries; validates IPv4/IPv6 syntax via `net.isIP`, normalizes ports and `::ffff:` IPv4-mapped IPv6 addresses, and ignores forwarding headers when `TRUST_PROXY=false`.
-    - When `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` are **not** configured, rate limiting falls back to an in-memory per-instance `Map`, which does not share counters across horizontally scaled containers or serverless isolates.
-    - If a reverse proxy sits behind multiple intermediate proxies (more than 1 hop) on a non-Vercel host, configure `TRUST_PROXY` to the exact trusted hop count or proxy CIDR/subnet.
-    - If Redis is temporarily unreachable or client IP cannot be determined (`unidentified`), LetCheck degrades gracefully with a time-bounded sliding window so users are never permanently locked out.
+---
+
+## External API Licensing & Honest Limitations
+
+- **OpenPhish Community Feed**: Used for non-commercial safety checks (15-minute cache); commercial usage requires an OpenPhish Commercial license or disabling `OpenPhishProvider`.
+- **Zero-Crawl Privacy Scope**: LetCheck never fetches submitted pages, so live webpage DOMs, JS-obfuscated redirects, business registry filings, and brand-new zero-day scams may not appear in reputation feeds yet.
+- **Distributed Rate Limiting**: In `in_memory_fallback` mode if `UPSTASH_REDIS_REST_TOKEN` returns an authentication error or is unconfigured; providing a matching read-write Upstash REST token enables shared multi-instance limiting automatically.
 
 ## License
 
-LetCheck source code in this repository is licensed under the [MIT License](./LICENSE). Third-party npm dependencies listed in `package.json` and external APIs (Google Gemini, OpenPhish, PhishStats, Google Public DNS, Google Safe Browsing, abuse.ch URLhaus, Upstash Redis) remain subject to their respective licenses and terms of service.
+LetCheck source code in this repository is licensed under the [MIT License](./LICENSE). Third-party npm dependencies and external threat-intelligence APIs remain subject to their respective licenses and terms.

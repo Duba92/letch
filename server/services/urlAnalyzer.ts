@@ -1,3 +1,4 @@
+import { parse as parseDomain } from 'tldts';
 import type {
   Language,
   UrlAnalysisSummary,
@@ -81,6 +82,22 @@ const LURE_KEYWORDS = [
   'giveaway',
 ];
 
+const RESERVED_EXAMPLE_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'example.edu',
+]);
+
+const DNS_REBINDING_WILDCARD_DOMAINS = [
+  'nip.io',
+  'sslip.io',
+  'xip.io',
+  'localtest.me',
+  'lvh.me',
+  'vcap.me',
+];
+
 interface KnownBrand {
   name: string;
   tokens: string[];
@@ -89,15 +106,23 @@ interface KnownBrand {
 
 const KNOWN_BRANDS: KnownBrand[] = [
   { name: 'PayPal', tokens: ['paypal'], officialDomains: ['paypal.com'] },
-  { name: 'Google', tokens: ['google', 'gmail'], officialDomains: ['google.com', 'gmail.com', 'accounts.google.com'] },
-  { name: 'Microsoft', tokens: ['microsoft', 'outlook', 'office365', 'onedrive'], officialDomains: ['microsoft.com', 'live.com', 'outlook.com', 'office.com'] },
+  {
+    name: 'Google',
+    tokens: ['google', 'gmail'],
+    officialDomains: ['google.com', 'gmail.com'],
+  },
+  {
+    name: 'Microsoft',
+    tokens: ['microsoft', 'outlook', 'office365', 'onedrive'],
+    officialDomains: ['microsoft.com', 'live.com', 'outlook.com', 'office.com'],
+  },
   { name: 'Apple', tokens: ['apple', 'icloud'], officialDomains: ['apple.com', 'icloud.com'] },
-  { name: 'Amazon', tokens: ['amazon', 'aws'], officialDomains: ['amazon.com', 'amazon.co.uk', 'aws.amazon.com'] },
+  { name: 'Amazon', tokens: ['amazon', 'aws'], officialDomains: ['amazon.com', 'amazon.co.uk'] },
   { name: 'Binance', tokens: ['binance'], officialDomains: ['binance.com'] },
   { name: 'Coinbase', tokens: ['coinbase'], officialDomains: ['coinbase.com'] },
   { name: 'WhatsApp', tokens: ['whatsapp'], officialDomains: ['whatsapp.com', 'wa.me'] },
   { name: 'Telegram', tokens: ['telegram'], officialDomains: ['telegram.org', 't.me'] },
-  { name: 'Facebook', tokens: ['facebook', 'fb'], officialDomains: ['facebook.com', 'fb.com'] },
+  { name: 'Facebook', tokens: ['facebook'], officialDomains: ['facebook.com', 'fb.com'] },
   { name: 'Instagram', tokens: ['instagram'], officialDomains: ['instagram.com'] },
   { name: 'LinkedIn', tokens: ['linkedin'], officialDomains: ['linkedin.com'] },
   { name: 'DHL', tokens: ['dhl'], officialDomains: ['dhl.com'] },
@@ -150,13 +175,30 @@ function levenshtein(a: string, b: string): number {
   return dp[m][n];
 }
 
+function isPrivateIpv4Octets(octets: number[]): boolean {
+  if (octets.length !== 4 || octets.some((o) => Number.isNaN(o) || o < 0 || o > 255)) {
+    return false;
+  }
+  const [a, b] = octets;
+  if (a === 127) return true; // Loopback 127.0.0.0/8
+  if (a === 10) return true; // Private 10.0.0.0/8
+  if (a === 172 && b >= 16 && b <= 31) return true; // Private 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // Private 192.168.0.0/16
+  if (a === 169 && b === 254) return true; // Link-local / Cloud metadata 169.254.0.0/16
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
+  if (a === 0) return true; // Current network 0.0.0.0/8
+  if (a >= 224) return true; // Multicast & reserved 224.0.0.0/4+
+  return false;
+}
+
 export function isPrivateOrInternalHost(hostname: string): boolean {
   const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     lower === 'localhost' ||
     lower.endsWith('.localhost') ||
     lower.endsWith('.local') ||
-    lower.endsWith('.internal')
+    lower.endsWith('.internal') ||
+    lower.endsWith('.home.arpa')
   ) {
     return true;
   }
@@ -165,14 +207,22 @@ export function isPrivateOrInternalHost(hostname: string): boolean {
   const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(lower);
   if (ipv4Match) {
     const octets = ipv4Match.slice(1).map((n) => Number(n));
-    if (octets.some((o) => o < 0 || o > 255)) return false;
-    const [a, b] = octets;
-    if (a === 127) return true; // Loopback
-    if (a === 10) return true; // Private 10/8
-    if (a === 172 && b >= 16 && b <= 31) return true; // Private 172.16/12
-    if (a === 192 && b === 168) return true; // Private 192.168/16
-    if (a === 169 && b === 254) return true; // Link-local / Cloud metadata
-    if (a === 0) return true;
+    if (isPrivateIpv4Octets(octets)) return true;
+  }
+
+  // IPv4-mapped IPv6 addresses normalized by URL parser (e.g. "::ffff:a9fe:a9fe" or "::ffff:7f00:1")
+  const mappedHexMatch = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(lower);
+  if (mappedHexMatch) {
+    const hi = parseInt(mappedHexMatch[1], 16);
+    const lo = parseInt(mappedHexMatch[2], 16);
+    const octets = [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+    if (isPrivateIpv4Octets(octets)) return true;
+  }
+
+  const mappedDottedMatch = /^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(lower);
+  if (mappedDottedMatch) {
+    const octets = mappedDottedMatch.slice(1).map((n) => Number(n));
+    if (isPrivateIpv4Octets(octets)) return true;
   }
 
   // IPv6 loopback / unique local / link-local
@@ -186,24 +236,70 @@ export function isPrivateOrInternalHost(hostname: string): boolean {
     return true;
   }
 
+  // DNS-rebinding wildcard hosts encoding private IPv4 literals (e.g., 127.0.0.1.nip.io, 169-254-169-254.sslip.io)
+  for (const wildcard of DNS_REBINDING_WILDCARD_DOMAINS) {
+    if (lower === wildcard || lower.endsWith(`.${wildcard}`)) {
+      if (wildcard === 'localtest.me' || wildcard === 'lvh.me' || wildcard === 'vcap.me') {
+        return true;
+      }
+      const prefix = lower.slice(0, lower.length - wildcard.length - 1);
+      const embeddedIpv4 = /(?:^|[.-])(\d{1,3})[.-](\d{1,3})[.-](\d{1,3})[.-](\d{1,3})$/.exec(prefix);
+      if (embeddedIpv4) {
+        const octets = embeddedIpv4.slice(1).map((n) => Number(n));
+        if (isPrivateIpv4Octets(octets)) return true;
+      }
+    }
+  }
+
   return false;
 }
 
 function isIpLiteral(hostname: string): boolean {
   const clean = hostname.replace(/^\[|\]$/g, '');
   if (/^(\d{1,3}\.){3}\d{1,3}$/.test(clean)) return true;
-  if (/^0x[0-9a-f]+$/i.test(clean) || /^\d{8,10}$/.test(clean)) return true; // obfuscated IPv4
-  if (clean.includes(':')) return true; // IPv6
+  if (/^0x[0-9a-f]+$/i.test(clean) || /^\d{8,10}$/.test(clean)) return true;
+  if (clean.includes(':')) return true;
   return false;
 }
 
-function detectImpersonatedBrand(hostname: string): string | null {
-  const lowerHost = hostname.toLowerCase();
-  const labels = lowerHost.split('.').filter(Boolean);
-  if (labels.length < 2) return null;
+export function classifyReservedDomain(
+  hostname: string,
+  registeredDomain: string | null
+): 'example' | 'test' | 'invalid' | 'internal' | null {
+  const lower = hostname.toLowerCase();
+  if (
+    (registeredDomain && RESERVED_EXAMPLE_DOMAINS.has(registeredDomain)) ||
+    lower === 'example' ||
+    lower.endsWith('.example')
+  ) {
+    return 'example';
+  }
+  if (lower === 'test' || lower.endsWith('.test')) {
+    return 'test';
+  }
+  if (lower === 'invalid' || lower.endsWith('.invalid')) {
+    return 'invalid';
+  }
+  if (
+    lower === 'localhost' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower.endsWith('.arpa')
+  ) {
+    return 'internal';
+  }
+  return null;
+}
 
-  const registrable = labels.slice(-2).join('.');
-  const secondLevel = labels[labels.length - 2] ?? '';
+function detectImpersonatedBrand(
+  hostname: string,
+  registeredDomain: string | null
+): string | null {
+  const lowerHost = hostname.toLowerCase();
+  const domainForMatching = registeredDomain ?? lowerHost;
+  const sld = domainForMatching.split('.')[0] ?? '';
+  const allSegments = lowerHost.split(/[.-]/).filter(Boolean);
 
   for (const brand of KNOWN_BRANDS) {
     const isOfficial = brand.officialDomains.some(
@@ -212,24 +308,33 @@ function detectImpersonatedBrand(hostname: string): string | null {
     if (isOfficial) return null;
 
     for (const token of brand.tokens) {
-      // Exact brand token appearing inside an unofficial domain or subdomain
-      if (
-        lowerHost.includes(token) &&
-        !brand.officialDomains.includes(registrable)
-      ) {
+      // Require distinct domain/subdomain token match rather than arbitrary substring inside unrelated words
+      // (prevents matching "apple" inside "pineapple.org", "aws" inside "pawsrescue.org", or "fb" inside "chefbook.org")
+      const exactSegmentMatch = allSegments.some((seg) => normalizeLeet(seg) === token);
+      const compoundMatch =
+        token.length >= 5 &&
+        allSegments.some(
+          (seg) =>
+            seg.startsWith(token) ||
+            seg.endsWith(token) ||
+            normalizeLeet(seg).startsWith(token) ||
+            normalizeLeet(seg).endsWith(token)
+        ) &&
+        !['pineapple', 'crabapple', 'snapple'].some((safe) => lowerHost.includes(safe));
+
+      if (exactSegmentMatch || compoundMatch) {
         return brand.name;
       }
 
-      // Typosquatting / leetspeak check on the main domain label
-      const cleanSecond = normalizeLeet(secondLevel.replace(/[^a-z0-9]/g, ''));
+      // Typosquatting / leetspeak check on the registrable SLD or individual hyphenated segments
       if (token.length >= 5) {
-        if (cleanSecond === token) {
+        const cleanSld = normalizeLeet(sld.replace(/[^a-z0-9]/g, ''));
+        if (cleanSld === token || levenshtein(cleanSld, token) <= 1) {
           return brand.name;
         }
-        const parts = secondLevel.split('-').filter(Boolean);
-        for (const part of parts) {
-          const normPart = normalizeLeet(part);
-          if (normPart.length >= 5 && levenshtein(normPart, token) <= 1) {
+        for (const seg of allSegments) {
+          const normSeg = normalizeLeet(seg);
+          if (normSeg.length >= 5 && levenshtein(normSeg, token) <= 1) {
             return brand.name;
           }
         }
@@ -240,18 +345,157 @@ function detectImpersonatedBrand(hostname: string): string | null {
   return null;
 }
 
+const COMMON_FILE_EXTENSIONS = new Set([
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'svg',
+  'doc',
+  'docx',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
+  'txt',
+  'csv',
+  'json',
+  'xml',
+  'yaml',
+  'yml',
+  'mp3',
+  'mp4',
+  'wav',
+  'avi',
+  'mkv',
+  'exe',
+  'apk',
+  'dmg',
+  'iso',
+  'rar',
+  '7z',
+  'tar',
+  'gz',
+  'log',
+  'md',
+]);
+
+const BARE_WEB_TLDS = new Set([
+  'com',
+  'org',
+  'net',
+  'edu',
+  'gov',
+  'io',
+  'co',
+  'uk',
+  'et',
+  'ke',
+  'ng',
+  'gh',
+  'de',
+  'fr',
+  'ca',
+  'au',
+  'in',
+  'top',
+  'xyz',
+  'click',
+  'loan',
+  'work',
+  'gq',
+  'tk',
+  'ml',
+  'cf',
+  'ga',
+  'icu',
+  'buzz',
+  'cfd',
+  'sbs',
+  'rest',
+  'fit',
+  'vip',
+  'shop',
+  'store',
+  'online',
+  'site',
+  'website',
+  'club',
+  'live',
+  'link',
+  'info',
+  'biz',
+  'me',
+  'tv',
+  'cc',
+  'ly',
+  'ai',
+  'app',
+  'dev',
+  'tech',
+  'pro',
+]);
+
 export function extractUrlsFromText(text: string): string[] {
   const found = new Set<string>();
-  const urlRegex = /\b((?:https?:\/\/|www\.)[^\s<>"{}|\\^`[\]]+)/gi;
-  let match: RegExpExecArray | null;
-  while ((match = urlRegex.exec(text)) !== null) {
-    let raw = match[1].replace(/[),.;!?]+$/, '');
-    if (raw.toLowerCase().startsWith('www.')) {
-      raw = `https://${raw}`;
+
+  const refangCandidate = (rawToken: string): string => {
+    let clean = rawToken
+      .replace(/^[("'<\[]+/, '')
+      .replace(/[),.;!?"'>\]]+$/, '');
+    // Ignore trailing defanged bracket unless replaced cleanly below
+    clean = clean.replace(/\[\.\]/g, '.').replace(/\(\.\)/g, '.');
+    clean = clean.replace(/^hxxps:\/\//i, 'https://').replace(/^hxxp:\/\//i, 'http://');
+    if (clean.toLowerCase().startsWith('www.')) {
+      clean = `https://${clean}`;
     }
-    found.add(raw);
-    if (found.size >= 5) break;
+    return clean;
+  };
+
+  // 1. Explicit protocol (http/https/hxxp/hxxps) or www. links (including [.] defanging)
+  const explicitRegex =
+    /\b((?:hxxps?:\/\/|https?:\/\/|www\.)[^\s<>"{}|\\^`]+(?:\[\.\][^\s<>"{}|\\^`]*)*)/gi;
+  let match: RegExpExecArray | null;
+  while ((match = explicitRegex.exec(text)) !== null) {
+    const candidate = refangCandidate(match[1]);
+    if (candidate && !candidate.includes(']')) {
+      found.add(candidate);
+      if (found.size >= 5) return Array.from(found);
+    }
   }
+
+  // 2. Bare domains in messages (e.g. "telebirr-verify.top/login" or "paypa1[.]xyz")
+  const tokens = text.split(/\s+/);
+  for (const token of tokens) {
+    if (found.size >= 5) break;
+    if (!token || token.includes('://')) continue;
+    // Skip email addresses (user@domain.com) unless explicitly prefixed
+    const beforeSlash = token.split('/')[0] ?? '';
+    if (beforeSlash.includes('@')) continue;
+
+    const refanged = refangCandidate(token);
+    if (!refanged || /^https?:\/\//i.test(refanged)) continue;
+
+    const bareMatch =
+      /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?::\d{2,5})?(\/[^\s<>"{}|\\^`[\]]*)?$/i.exec(
+        refanged
+      );
+    if (!bareMatch) continue;
+
+    const host = bareMatch[1].toLowerCase();
+    const hasPath = Boolean(bareMatch[2] && bareMatch[2].length > 1);
+    const tld = host.split('.').pop() ?? '';
+    if (COMMON_FILE_EXTENSIONS.has(tld) && !hasPath) continue;
+    if (!BARE_WEB_TLDS.has(tld) && !hasPath) continue;
+
+    const psl = parseDomain(host, { allowPrivateDomains: false });
+    if (psl?.isIcann && psl.domain) {
+      found.add(`https://${refanged}`);
+    }
+  }
+
   return Array.from(found);
 }
 
@@ -266,6 +510,11 @@ export function analyzeUrlStructure(
     rawInput: trimmed,
     normalizedUrl: null,
     hostname: null,
+    registeredDomain: null,
+    subdomain: null,
+    publicSuffix: null,
+    isReservedDomain: false,
+    reservedDomainType: null,
     scheme: null,
     isValidPublicUrl: false,
     validationError: msg,
@@ -350,7 +599,13 @@ export function analyzeUrlStructure(
   const hostname = parsed.hostname.toLowerCase();
   const isIp = isIpLiteral(hostname);
 
-  if (!isIp && (!hostname.includes('.') || hostname.endsWith('.'))) {
+  if (
+    !isIp &&
+    (!hostname.includes('.') ||
+      hostname.endsWith('.') ||
+      hostname.startsWith('.') ||
+      hostname.includes('..'))
+  ) {
     return baseError(
       t(
         language,
@@ -364,10 +619,56 @@ export function analyzeUrlStructure(
     return baseError(
       t(
         language,
-        'This points to a local or private network address rather than a public website.',
+        'This points to a local, private, or internal network address rather than a public website.',
         'Kun weebsaayitii uummataa osoo hin taane teessoo neetworkii keessoo agarsiisa.'
       )
     );
+  }
+
+  // Maintained Public Suffix List parsing via tldts
+  const psl = isIp ? null : parseDomain(hostname, { allowPrivateDomains: false });
+  const registeredDomain = psl?.domain ?? null;
+  const subdomain = psl?.subdomain ?? null;
+  const publicSuffix = psl?.publicSuffix ?? null;
+
+  // Reject malformed non-IP hostnames that lack any valid public suffix or valid label characters
+  if (!isIp && (!publicSuffix || !registeredDomain)) {
+    const reservedType = classifyReservedDomain(hostname, null);
+    if (!reservedType) {
+      return baseError(
+        t(
+          language,
+          'The domain suffix in this link is not a recognized public domain extension.',
+          'Dhumni maqaa doomeenii linkii kanaa damee doomeenii uummataa beekamaa miti.'
+        )
+      );
+    }
+  }
+
+  const reservedDomainType = isIp
+    ? null
+    : classifyReservedDomain(hostname, registeredDomain);
+  const isReservedDomain = reservedDomainType !== null;
+
+  if (isReservedDomain) {
+    findings.push({
+      code: 'RESERVED_EXAMPLE_DOMAIN',
+      severity: 'info',
+      title: t(
+        language,
+        reservedDomainType === 'example'
+          ? 'Reserved example/documentation domain'
+          : 'Reserved special-use domain',
+        'Doomeenii fakkeenyaa ykn tajaajila addaa'
+      ),
+      detail: t(
+        language,
+        reservedDomainType === 'example'
+          ? `"${registeredDomain ?? hostname}" is an IANA-reserved example domain (RFC 2606) used for documentation, tutorials, and testing — it is not a live commercial service.`
+          : `"${hostname}" uses a reserved special-use top-level domain (.${reservedDomainType}) rather than a standard public website.`,
+        `"${registeredDomain ?? hostname}" doomeenii fakkeenyaa fi qorannootiif addatti qabame malee tajaajila uummataa dhugaa miti.`
+      ),
+    });
   }
 
   // Check for embedded @ credential trick in authority
@@ -429,8 +730,10 @@ export function analyzeUrlStructure(
     });
   }
 
-  // Check URL shortener
-  const isShortener = SHORTENER_DOMAINS.has(hostname);
+  // Check URL shortener (using parsed registered domain so subdomains of shorteners are also caught)
+  const isShortener =
+    SHORTENER_DOMAINS.has(hostname) ||
+    Boolean(registeredDomain && SHORTENER_DOMAINS.has(registeredDomain));
   if (isShortener) {
     findings.push({
       code: 'URL_SHORTENER',
@@ -448,10 +751,10 @@ export function analyzeUrlStructure(
     });
   }
 
-  // Subdomain depth
-  const labels = hostname.split('.').filter(Boolean);
-  const subdomainDepth = isIp ? 0 : Math.max(0, labels.length - 2);
-  if (!isIp && subdomainDepth >= 3) {
+  // Subdomain depth computed accurately using PSL (tldts)
+  const subdomainLabels = subdomain ? subdomain.split('.').filter(Boolean) : [];
+  const subdomainDepth = isIp ? 0 : subdomainLabels.length;
+  if (!isIp && !isReservedDomain && subdomainDepth >= 3) {
     findings.push({
       code: 'EXCESSIVE_SUBDOMAINS',
       severity: 'medium',
@@ -462,34 +765,53 @@ export function analyzeUrlStructure(
       ),
       detail: t(
         language,
-        `This URL has ${subdomainDepth} subdomain levels (${hostname}), a pattern often used to hide the true parent domain.`,
-        `URL’n kun sadarkaa sab-doomeenii ${subdomainDepth} (${hostname}) qaba; kunis doomeenii dhugaa dhoksuuf yeroo baay’ee itti fayyadamama.`
+        `This URL has ${subdomainDepth} subdomain levels under "${registeredDomain ?? hostname}", a pattern often used to disguise the real registered domain.`,
+        `URL’n kun sadarkaa sab-doomeenii ${subdomainDepth} (${registeredDomain ?? hostname}) qaba; kunis doomeenii dhugaa dhoksuuf itti fayyadamamuu danda’a.`
       ),
     });
   }
 
-  // Brand impersonation
-  const impersonatedBrand = isIp ? null : detectImpersonatedBrand(hostname);
+  // Brand impersonation heuristic (never treats keyword alone as proof, and never treats reserved example domains as live phishing)
+  const impersonatedBrand = isIp
+    ? null
+    : detectImpersonatedBrand(hostname, registeredDomain);
   if (impersonatedBrand) {
-    findings.push({
-      code: 'BRAND_IMPERSONATION',
-      severity: 'high',
-      title: t(
-        language,
-        `Possible impersonation of ${impersonatedBrand}`,
-        `Fakkeessuun maqaa ${impersonatedBrand} jiraachuu danda’a`
-      ),
-      detail: t(
-        language,
-        `The address "${hostname}" references or mimics "${impersonatedBrand}" on an unofficial domain.`,
-        `Teessoon "${hostname}" maqaa "${impersonatedBrand}" doomeenii al-idilee irratti fakkaatee argame.`
-      ),
-    });
+    if (isReservedDomain) {
+      findings.push({
+        code: 'EXAMPLE_DOMAIN_BRAND_REFERENCE',
+        severity: 'info',
+        title: t(
+          language,
+          `Brand keyword "${impersonatedBrand}" inside a reserved example domain`,
+          `Jechi maqaa "${impersonatedBrand}" doomeenii fakkeenyaa keessatti argame`
+        ),
+        detail: t(
+          language,
+          `The subdomain references "${impersonatedBrand}", but "${registeredDomain ?? hostname}" is a reserved example domain—not a live PayPal/brand phishing website.`,
+          `Sab-doomeeniin maqaa "${impersonatedBrand}" tuqa, garuu "${registeredDomain ?? hostname}" doomeenii fakkeenyaa addatti qabame malee weebsaayitii gowwoomsaa dhugaa miti.`
+        ),
+      });
+    } else {
+      findings.push({
+        code: 'BRAND_IMPERSONATION',
+        severity: 'high',
+        title: t(
+          language,
+          `Heuristic: possible unofficial reference or lookalike for ${impersonatedBrand}`,
+          `Fakkeessuun maqaa ${impersonatedBrand} jiraachuu danda’a (tilmaama caasaa)`
+        ),
+        detail: t(
+          language,
+          `The registered domain "${registeredDomain ?? hostname}" resembles or references "${impersonatedBrand}" outside its known official domains. Treat this as a structural warning sign to verify independently, not automatic proof of fraud.`,
+          `Doomeeniin "${registeredDomain ?? hostname}" maqaa "${impersonatedBrand}" weebsaayitii sirriin alatti fakkaata. Kana akka mallattoo of eeggannootti fudhadhu malee ragaa guutuu miti.`
+        ),
+      });
+    }
   }
 
   // Suspicious TLD
-  const tld = !isIp && labels.length >= 2 ? labels[labels.length - 1] : null;
-  const suspiciousTld = tld && SUSPICIOUS_TLDS.has(tld) ? tld : null;
+  const tld = publicSuffix ? publicSuffix.split('.').pop() ?? publicSuffix : null;
+  const suspiciousTld = !isReservedDomain && tld && SUSPICIOUS_TLDS.has(tld) ? tld : null;
   if (suspiciousTld) {
     findings.push({
       code: 'SUSPICIOUS_TLD',
@@ -501,7 +823,7 @@ export function analyzeUrlStructure(
       ),
       detail: t(
         language,
-        `Domains ending in ".${suspiciousTld}" are inexpensive and frequently abused in phishing and scam campaigns, though legitimate sites can occasionally use them.`,
+        `Domains ending in ".${suspiciousTld}" are inexpensive and frequently abused in phishing campaigns, though legitimate sites can also use them.`,
         `Doomeeniiwwan ".${suspiciousTld}" tiin xumuraman gatii rakasa waan ta’aniif gowwoomsaaf yeroo baay’ee fayyadamamu.`
       ),
     });
@@ -550,48 +872,58 @@ export function analyzeUrlStructure(
       ),
       detail: t(
         language,
-        `Query parameter(s) (${redirectParamsDetected.join(', ')}) contain an external redirect target, which attackers use to bounce victims off trusted domains.`,
+        `Query parameter(s) (${redirectParamsDetected.join(', ')}) contain an external redirect target, which attackers can use to bounce visitors off trusted domains.`,
         `Paramiitariin (${redirectParamsDetected.join(', ')}) gara teessoo alaa biraatti dabarsuu waan danda’uuf of eeggannoo barbaada.`
       ),
     });
   }
 
-  // Lure keywords in hostname/path
+  // Lure keywords in hostname/path: only elevate when combined with structural risk indicators
+  // (never penalize legitimate domains just for having words like "login", "verify", or "account")
   const hostAndPath = `${hostname}${parsed.pathname}`.toLowerCase();
   const matchedLureKeywords = LURE_KEYWORDS.filter((kw) =>
     hostAndPath.includes(kw)
   );
-  if (matchedLureKeywords.length > 0 && (suspiciousTld || impersonatedBrand || isIp || subdomainDepth >= 2)) {
+  if (
+    matchedLureKeywords.length > 0 &&
+    !isReservedDomain &&
+    (suspiciousTld ||
+      Boolean(impersonatedBrand) ||
+      isIp ||
+      hasAtSymbol ||
+      hasPunycodeOrNonAscii ||
+      subdomainDepth >= 3)
+  ) {
     findings.push({
       code: 'CREDENTIAL_LURE_KEYWORDS',
       severity: 'medium',
       title: t(
         language,
-        'Account or reward lure terms inside link address',
-        'Jechoonni herrega ykn badhaasa gowwoomsaa URL keessatti argaman'
+        'Account or reward lure terms combined with structural warning signs',
+        'Jechoonni herrega ykn badhaasa gowwoomsaa mallattoolee caasaa biroo waliin argaman'
       ),
       detail: t(
         language,
-        `The address includes sensitive lure terms (${matchedLureKeywords.slice(0, 3).join(', ')}) combined with other structural warning signs.`,
-        `Teessoon kun jechoota xiyyeeffannoo barbaadan (${matchedLureKeywords.slice(0, 3).join(', ')}) mallattoolee shakkisiisoo biroo waliin qaba.`
+        `The address includes sensitive terms (${matchedLureKeywords.slice(0, 3).join(', ')}) alongside other domain-structure warning signs.`,
+        `Teessoon kun jechoota xiyyeeffannoo barbaadan (${matchedLureKeywords.slice(0, 3).join(', ')}) mallattoolee caasaa biroo waliin qaba.`
       ),
     });
   }
 
-  // Unencrypted HTTP
+  // Unencrypted HTTP (security weakness, NOT phishing proof)
   if (parsed.protocol === 'http:') {
     findings.push({
       code: 'INSECURE_HTTP',
       severity: 'info',
       title: t(
         language,
-        'Unencrypted connection (HTTP instead of HTTPS)',
-        'Quunnamtii icciitii hin qabne (HTTPS osoo hin taane HTTP)'
+        'Transport security weakness: unencrypted HTTP (not proof of phishing)',
+        'Dadhabina icciitii quunnamtii: HTTP icciitii hin qabne (ragaa gowwoomsaa miti)'
       ),
       detail: t(
         language,
-        'This link uses unencrypted HTTP. Never enter passwords, personal info, or payment details on an HTTP site.',
-        'Linkiin kun HTTP icciitii hin qabne fayyadama. Weebsaayitii HTTP irratti jecha icciitii ykn odeeffannoo kaffaltii hin galchin.'
+        'This link uses unencrypted HTTP instead of HTTPS. While unencrypted HTTP does not by itself prove phishing, never enter passwords or payment details on an HTTP page.',
+        'Linkiin kun HTTPS osoo hin taane HTTP fayyadama. Kun ofii isaatiin gowwoomsaa hin mirkaneessu; garuu fuula HTTP irratti jecha icciitii ykn kaffaltii hin galchin.'
       ),
     });
   }
@@ -600,6 +932,11 @@ export function analyzeUrlStructure(
     rawInput: trimmed,
     normalizedUrl: parsed.toString(),
     hostname,
+    registeredDomain,
+    subdomain,
+    publicSuffix,
+    isReservedDomain,
+    reservedDomainType,
     scheme: parsed.protocol.replace(':', ''),
     isValidPublicUrl: true,
     isIpAddress: isIp,
@@ -607,7 +944,7 @@ export function analyzeUrlStructure(
     hasPunycodeOrNonAscii,
     hasAtSymbol,
     subdomainDepth,
-    impersonatedBrand,
+    impersonatedBrand: isReservedDomain ? null : impersonatedBrand,
     redirectParamsDetected,
     suspiciousTld,
     findings,

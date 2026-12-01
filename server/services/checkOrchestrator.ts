@@ -29,8 +29,9 @@ function buildAuthoritativeSummary(params: {
   aiAvailable: boolean;
   indicatorCount: number;
   threatMatchCount: number;
-  cleanLookupCount: number;
+  cleanFeedCount: number;
   isNonTransactionalText?: boolean;
+  isReservedDomain?: boolean;
 }): string {
   const {
     status,
@@ -40,31 +41,39 @@ function buildAuthoritativeSummary(params: {
     aiAvailable,
     indicatorCount,
     threatMatchCount,
-    cleanLookupCount,
+    cleanFeedCount,
     isNonTransactionalText = false,
+    isReservedDomain = false,
   } = params;
 
   if (status === 'MALICIOUS') {
     const prefix = t(
       language,
-      `Trusted threat intelligence confirmed a known security threat (${threatMatchCount} match). Do not open links, reply, or send money.`,
-      `Maddi ragaa balaa amanamaan balaa beekamaa mirkaneesseera (argannoo ${threatMatchCount}). Linkii hin banin, deebii hin kennin, maallaqas hin ergin.`
+      `Trusted threat intelligence confirmed a known security threat (${threatMatchCount} match). Preserve screenshots for reporting, and do not open links, reply, or send money.`,
+      `Maddi ragaa balaa amanamaan balaa beekamaa mirkaneesseera (argannoo ${threatMatchCount}). Suuraa olkaa’i; linkii hin banin, deebii hin kennin, maallaqas hin ergin.`
     );
     return aiSummary ? `${prefix} ${aiSummary}` : prefix;
   }
 
   if (status === 'UNKNOWN') {
-    if (mode === 'url' && cleanLookupCount === 0 && indicatorCount === 0) {
+    if (isReservedDomain) {
       return t(
         language,
-        'LetCheck could not verify this link because required external threat-intelligence checks were unavailable or the web address could not be parsed. Treat it with caution and do not enter sensitive details until verified independently.',
-        'Qorannoon ragaa balaa alaa barbaachisaa ta’e waan hin argamneef ykn teessoon weebii waan hin mirkanoofneef LetCheck linkii kana mirkaneessuu hin dandeenye. Hanga ofiin mirkaneeffattutti of eeggannoo godhi.'
+        'This link uses an IANA-reserved example or test domain (such as example.com), not a live public website. Even if brand terms appear in the subdomain, this is not a confirmed live phishing site.',
+        'Linkiin kun doomeenii fakkeenyaa ykn qorannoo addatti qabame (akka example.com) fayyadama malee weebsaayitii uummataa dhugaa miti.'
+      );
+    }
+    if (mode === 'url' && cleanFeedCount === 0 && indicatorCount === 0) {
+      return t(
+        language,
+        'LetCheck could not verify this link because required external threat-intelligence feeds were unavailable, timed out, or the web address could not be parsed. Treat it with caution until verified independently.',
+        'Tajaajilli qorannoo balaa alaa barbaachisaa ta’e waan hin argamneef ykn teessoon weebii waan hin mirkanoofneef LetCheck linkii kana mirkaneessuu hin dandeenye. Hanga ofiin mirkaneeffattutti of eeggannoo godhi.'
       );
     }
     return t(
       language,
-      'Available evidence was insufficient or verification services were unavailable to assess this submission reliably. Do not share money, passwords, or personal documents until you verify it through an official channel.',
-      'Ragaan jiru gahaa miti ykn tajaajilli mirkaneessaa yeroof hin argamne. Hanga karaa sirriitiin mirkaneeffattutti maallaqa, jecha icciitii, ykn ragaa dhuunfaa hin qoodin.'
+      'Available evidence was insufficient or verification services were unavailable to assess this submission reliably. Do not send money or share sensitive details until you verify it through an official channel.',
+      'Ragaan jiru gahaa miti ykn tajaajilli mirkaneessaa yeroof hin argamne. Hanga karaa sirriitiin mirkaneeffattutti maallaqa ykn ragaa dhuunfaa hin qoodin.'
     );
   }
 
@@ -74,8 +83,8 @@ function buildAuthoritativeSummary(params: {
     }
     return t(
       language,
-      `LetCheck detected ${indicatorCount} suspicious indicator(s) commonly seen in online scams or phishing. Pause and independently verify the sender before taking any action.`,
-      `LetCheck mallattoolee shakkisiisoo gowwoomsaa toora interneetii keessatti mul’atan ${indicatorCount} argateera. Tarkaanfii kamuu fudhachuu dura dhaabiitii ofiin mirkaneeffadhu.`
+      `LetCheck detected ${indicatorCount} heuristic warning indicator(s) commonly seen in online scams or phishing. Preserve screenshots before deleting and verify independently before taking action.`,
+      `LetCheck mallattoolee shakkisiisoo gowwoomsaa toora interneetii keessatti mul’atan ${indicatorCount} argateera. Tarkaanfii kamuu fudhachuu dura suuraa olkaa’iitii ofiin mirkaneeffadhu.`
     );
   }
 
@@ -93,15 +102,15 @@ function buildAuthoritativeSummary(params: {
 
   const cautionNote = t(
     language,
-    'This result is not a guarantee of safety — new or private scams may not appear in security databases yet.',
-    'Bu’aan kun nageenya guutuu mirkaneessa jechuu miti — gowwoomsaan haaraan kuusaa ragaa keessa jiraachuu dhiisuu danda’a.'
+    'NO KNOWN THREAT does not mean verified safe — it is not a guarantee of safety, as new or private scams may not appear in security databases yet, and HTTPS does not prove a website is legitimate.',
+    'Bu’aan kun nageenya guutuu mirkaneessa jechuu miti — gowwoomsaan haaraan kuusaa ragaa keessa jiraachuu dhiisuu danda’a; HTTPS qoftis amanamummaa hin mirkaneessu.'
   );
   if (aiAvailable && aiSummary) {
     return `${aiSummary} ${cautionNote}`;
   }
   return t(
     language,
-    `Available checks completed and found no listed threat or major red flags. ${cautionNote}`,
+    `Completed checks found no listed threat or strong red flags. ${cautionNote}`,
     `Qorannoon jiru xumuramee ragaan balaa galmaa’e hin argamne. ${cautionNote}`
   );
 }
@@ -128,21 +137,28 @@ export async function runUrlCheckPipeline(
       {
         normalizedUrl: urlAnalysis.normalizedUrl,
         hostname: urlAnalysis.hostname,
+        isReservedDomain: urlAnalysis.isReservedDomain,
       },
     ]);
   }
 
-  const aiResult = urlAnalysis.isValidPublicUrl
-    ? await interpretWithAi({
-        mode: 'url',
-        subType: 'website_url',
-        language,
-        sanitizedInput: urlAnalysis.normalizedUrl ?? rawUrl,
-        urlAnalyses,
-        threatIntelResults,
-        deterministicSignals: [],
-      })
-    : { available: false, errorReason: 'Invalid or non-public URL.' };
+  const aiResult =
+    urlAnalysis.isValidPublicUrl && !urlAnalysis.isReservedDomain
+      ? await interpretWithAi({
+          mode: 'url',
+          subType: 'website_url',
+          language,
+          sanitizedInput: urlAnalysis.normalizedUrl ?? rawUrl,
+          urlAnalyses,
+          threatIntelResults,
+          deterministicSignals: [],
+        })
+      : {
+          available: false,
+          errorReason: urlAnalysis.isReservedDomain
+            ? 'Reserved example or special-use domain; live website interpretation skipped.'
+            : 'Invalid or non-public URL.',
+        };
 
   const riskDecision = evaluateRisk({
     mode: 'url',
@@ -179,8 +195,15 @@ export async function runUrlCheckPipeline(
     indicatorCodes,
     extractedUrls: urlAnalysis.normalizedUrl ? [urlAnalysis.normalizedUrl] : [],
     impersonatedBrand: urlAnalysis.impersonatedBrand,
+    isReservedDomain: urlAnalysis.isReservedDomain,
     aiAdvice: aiResult.data,
   });
+
+  const cleanFeedCount = threatIntelResults.filter(
+    (r) =>
+      r.status === 'checked_clean' &&
+      r.provider !== 'Google Public DNS Lookup'
+  ).length;
 
   const summary = buildAuthoritativeSummary({
     status: riskDecision.status,
@@ -192,14 +215,14 @@ export async function runUrlCheckPipeline(
     threatMatchCount: threatIntelResults.filter(
       (r) => r.status === 'threat_found'
     ).length,
-    cleanLookupCount: threatIntelResults.filter(
-      (r) => r.status === 'checked_clean'
-    ).length,
+    cleanFeedCount,
+    isReservedDomain: urlAnalysis.isReservedDomain,
   });
 
   return {
     status: riskDecision.status,
     risk_level: riskDecision.risk_level,
+    risk_rationale: riskDecision.risk_rationale,
     summary,
     verified_evidence: riskDecision.verified_evidence,
     suspicious_indicators: riskDecision.suspicious_indicators,
@@ -221,12 +244,15 @@ export async function runUrlCheckPipeline(
   };
 }
 
-export async function runTextCheckPipeline(params: {
-  content: string;
-  subType: InputSubType;
-  language?: Language;
-  senderInfo?: string;
-}, deps: PipelineDependencies = {}): Promise<AnalysisReport> {
+export async function runTextCheckPipeline(
+  params: {
+    content: string;
+    subType: InputSubType;
+    language?: Language;
+    senderInfo?: string;
+  },
+  deps: PipelineDependencies = {}
+): Promise<AnalysisReport> {
   const language = params.language ?? 'en';
   const threatIntel = deps.threatIntel ?? new ThreatIntelService();
   const interpretWithAi = deps.interpretWithAi ?? interpretSubmissionWithGemini;
@@ -248,6 +274,7 @@ export async function runTextCheckPipeline(params: {
     .map((u) => ({
       normalizedUrl: u.normalizedUrl as string,
       hostname: u.hostname as string,
+      isReservedDomain: u.isReservedDomain,
     }));
 
   const threatIntelResults =
@@ -298,6 +325,9 @@ export async function runTextCheckPipeline(params: {
     ...urlAnalyses.flatMap((u) => u.findings.map((f) => f.code)),
   ];
 
+  const allReserved =
+    urlAnalyses.length > 0 && urlAnalyses.every((u) => Boolean(u.isReservedDomain));
+
   const advice = buildPracticalAdvice({
     status: riskDecision.status,
     subType: params.subType,
@@ -308,8 +338,15 @@ export async function runTextCheckPipeline(params: {
     impersonatedBrand:
       urlAnalyses.find((u) => u.impersonatedBrand)?.impersonatedBrand ?? null,
     isNonTransactionalText: contentSignals.isNonTransactionalText,
+    isReservedDomain: allReserved,
     aiAdvice: aiResult.data,
   });
+
+  const cleanFeedCount = threatIntelResults.filter(
+    (r) =>
+      r.status === 'checked_clean' &&
+      r.provider !== 'Google Public DNS Lookup'
+  ).length;
 
   const summary = buildAuthoritativeSummary({
     status: riskDecision.status,
@@ -321,15 +358,15 @@ export async function runTextCheckPipeline(params: {
     threatMatchCount: threatIntelResults.filter(
       (r) => r.status === 'threat_found'
     ).length,
-    cleanLookupCount: threatIntelResults.filter(
-      (r) => r.status === 'checked_clean'
-    ).length,
+    cleanFeedCount,
     isNonTransactionalText: contentSignals.isNonTransactionalText,
+    isReservedDomain: allReserved,
   });
 
   return {
     status: riskDecision.status,
     risk_level: riskDecision.risk_level,
+    risk_rationale: riskDecision.risk_rationale,
     summary,
     verified_evidence: riskDecision.verified_evidence,
     suspicious_indicators: riskDecision.suspicious_indicators,

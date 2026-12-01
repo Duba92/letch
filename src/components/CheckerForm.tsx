@@ -3,7 +3,6 @@ import {
   ChevronDown,
   ChevronUp,
   Loader2,
-  Lock,
   Search,
 } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
@@ -59,6 +58,9 @@ export function CheckerForm({
         <p className="mt-1.5 text-sm sm:text-base text-slate-600">
           {t.checker.subtitle}
         </p>
+        <p className="mt-2 text-xs font-medium text-slate-500">
+          {t.checker.scopeSummary}
+        </p>
       </div>
 
       <form onSubmit={onSubmit} className="space-y-4" noValidate>
@@ -101,12 +103,28 @@ export function CheckerForm({
           </div>
         )}
 
-        {/* Primary Action & Privacy Notice */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-1">
-          <p className="inline-flex items-start gap-2 text-xs sm:text-sm text-slate-600">
-            <Lock className="w-4 h-4 mt-0.5 text-slate-500 shrink-0" aria-hidden="true" />
-            <span>{t.checker.privacyNotice}</span>
-          </p>
+        {/* Primary Action & Honest Checking Feedback */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pt-1">
+          <div className="min-h-[24px] flex items-center gap-3">
+            {inputValue.length > 0 && !isLoading && (
+              <button
+                type="button"
+                onClick={() => onInputChange('')}
+                className="text-xs sm:text-sm font-semibold text-slate-500 hover:text-slate-900 underline underline-offset-4 py-1 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900 rounded whitespace-nowrap shrink-0"
+              >
+                {t.checker.clearButton}
+              </button>
+            )}
+            {isLoading && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="text-xs sm:text-sm text-slate-600"
+              >
+                {t.checker.checkingProgressNote}
+              </p>
+            )}
+          </div>
 
           <button
             type="submit"

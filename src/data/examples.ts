@@ -57,6 +57,18 @@ export const EXAMPLE_SCENARIOS: ExampleScenario[] = [
       'Join our AI Crypto Arbitrage pool today! Minimum deposit $200 in Bitcoin or USDT for a 100% risk-free guaranteed 35% profit every 48 hours. Limited slots — act now before registration closes tonight.',
   },
   {
+    id: 'fake-payment-release',
+    label: {
+      en: 'Fake payment release fee',
+      om: 'Kaffaltii maallaqa gadhiisuu sobaa',
+    },
+    category: 'payment_request',
+    subType: 'payment_request',
+    senderInfo: 'Global Claims Desk',
+    content:
+      'Your $2,500 transfer release is approved! Send a refundable $50 verification and stamp duty fee via Zelle or gift card within 2 hours to release your payment.',
+  },
+  {
     id: 'legit-url',
     label: {
       en: 'Legitimate reference URL',
@@ -65,5 +77,17 @@ export const EXAMPLE_SCENARIOS: ExampleScenario[] = [
     category: 'website_url',
     subType: 'website_url',
     content: 'https://www.wikipedia.org',
+  },
+  {
+    id: 'legit-payment-notice',
+    label: {
+      en: 'Legitimate payment receipt',
+      om: 'Nagahee kaffaltii sirrii',
+    },
+    category: 'message',
+    subType: 'email',
+    senderInfo: 'CloudBackup Billing',
+    content:
+      'Payment confirmation: Your monthly cloud backup subscription payment of $9.99 was processed. Receipt #4821. No action is required.',
   },
 ];

@@ -19,11 +19,13 @@ export interface TranslationStrings {
   checker: {
     title: string;
     subtitle: string;
+    scopeSummary: string;
     universalLabel: string;
     universalPlaceholder: string;
     submitButton: string;
     checkingButton: string;
-    privacyNotice: string;
+    checkingProgressNote: string;
+    clearButton: string;
     sensitiveWarning: string;
     seeExampleToggle: string;
     hideExampleToggle: string;
@@ -39,13 +41,17 @@ export interface TranslationStrings {
     detectedTypeLabel: string;
     copyReport: string;
     copiedReport: string;
+    copyFailedNote: string;
     startNewCheck: string;
     overallRiskTitle: string;
     whatFoundTitle: string;
+    sourcesCheckedLabel: string;
     noExternalMatch: string;
     couldNotVerifyLabel: string;
     whyDangerousTitle: string;
     noDangerSigns: string;
+    noDangerSignsIncomplete: string;
+    riskRationaleLabel: string;
     whatToDoNextTitle: string;
     doNotTitle: string;
     doThisTitle: string;
@@ -108,13 +114,15 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       title: 'What would you like to check?',
       subtitle:
         'Just paste it below. LetCheck automatically detects links, messages, jobs, investments, and payment requests.',
+      scopeSummary: 'Checks: Web links · Jobs · Messages · Payments',
       universalLabel: 'Paste anything suspicious to check',
       universalPlaceholder:
         'Paste a suspicious link, message, job offer or payment request here...',
       submitButton: 'Check Now',
       checkingButton: 'Checking for safety signs...',
-      privacyNotice:
-        'Never paste your passwords, PINs, OTPs or private financial credentials.',
+      checkingProgressNote:
+        'Inspecting link structure without opening it, querying threat feeds, and reviewing scam signals...',
+      clearButton: 'Clear',
       sensitiveWarning:
         'Wait: Your text looks like it contains a PIN, password, OTP, or card number. Please remove private secrets before checking.',
       seeExampleToggle: 'See an example',
@@ -166,15 +174,20 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       detectedTypeLabel: 'Detected',
       copyReport: 'Copy Report',
       copiedReport: 'Copied',
+      copyFailedNote: 'Clipboard blocked here — please select and copy the text manually.',
       startNewCheck: 'Start New Check',
       overallRiskTitle: 'Overall risk',
       whatFoundTitle: 'What LetCheck found',
+      sourcesCheckedLabel: 'Sources checked',
       noExternalMatch:
         'No outside safety database returned a confirmed match for this text.',
       couldNotVerifyLabel: 'What could not be verified automatically:',
       whyDangerousTitle: 'Why it may be dangerous',
       noDangerSigns:
-        'No obvious scam warning signs were found in the wording or web address.',
+        'No strong scam warning signs were found in the completed checks.',
+      noDangerSignsIncomplete:
+        'Required analysis could not finish completely, so LetCheck cannot confirm that warning signs are absent.',
+      riskRationaleLabel: 'Why this result was assigned',
       whatToDoNextTitle: 'What you should do next',
       doNotTitle: 'Do NOT do this',
       doThisTitle: 'Do this instead',
@@ -290,13 +303,15 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       title: 'Maal sakatta’uu barbaadda?',
       subtitle:
         'Armaan gaditti maxxansi qofa. LetCheck linkii, ergaa, hojii, invastimantii, ykn gaaffii kaffaltii ofumaan adda baasa.',
+      scopeSummary: 'Sakatta’a: Linkii · Hojii · Ergaa · Kaffaltii',
       universalLabel: 'Waan shakkisiisaa kamiyyuu asitti maxxansi',
       universalPlaceholder:
         'Linkii shakkisiisaa, ergaa, carraa hojii ykn gaaffii kaffaltii asitti maxxansi...',
       submitButton: 'Amma Sakatta’i',
       checkingButton: 'Mallattoolee balaa qorachaa jira...',
-      privacyNotice:
-        'Jecha icciitii, PIN, koodii OTP, ykn ragaa baankii dhuunfaa matumaa hin maxxansin.',
+      checkingProgressNote:
+        'Caasaa linkii osoo hin banin, kuusaa ragaa balaa alaa, fi mallattoolee gowwoomsaa qorachaa jira...',
+      clearButton: 'Haqi',
       sensitiveWarning:
         'Dhaabbadhu: Barreeffamni kee PIN, jecha icciitii, OTP ykn lakkoofsa kaardii fakkaata. Osoo hin qoratin dura haqi.',
       seeExampleToggle: 'Fakkeenya ilaali',
@@ -348,15 +363,20 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       detectedTypeLabel: 'Gosa argame',
       copyReport: 'Gabaasa Garagalchi',
       copiedReport: 'Garagalfameera',
+      copyFailedNote: 'Garagalchuun otomaatikii hin danda’amne; harkaan garagalchi.',
       startNewCheck: 'Qorannoo Haaraa Jalqabi',
       overallRiskTitle: 'Balaa waliigalaa',
       whatFoundTitle: 'Waan LetCheck argate',
+      sourcesCheckedLabel: 'Maddoota qorataman',
       noExternalMatch:
         'Kuusaan ragaa nageenyaa alaa barreeffama kana irratti balaa galmaa’e hin arganne.',
       couldNotVerifyLabel: 'Waan otomaatikiin mirkanaa’uu hin dandeenye:',
       whyDangerousTitle: 'Maaliif balaa qabaachuu danda’a',
       noDangerSigns:
-        'Jechoota ykn teessoo weebii keessatti mallattoon gowwoomsaa ifaan hin argamne.',
+        'Qorannoo xumurame keessatti mallattoon gowwoomsaa cimaan hin argamne.',
+      noDangerSignsIncomplete:
+        'Qorannoon barbaachisaan guutummaatti waan hin xumuramneef mallattoon balaa hin jiru jechuun hin danda’amu.',
+      riskRationaleLabel: 'Maaliif bu’aan kun kenname',
       whatToDoNextTitle: 'Waan itti aansee gochuu qabdu',
       doNotTitle: 'Kana hin godhin',
       doThisTitle: 'Kana godhi',

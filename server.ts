@@ -6,7 +6,8 @@ import { fileURLToPath } from 'url';
 import { z } from 'zod';
 import {
   applySecurityHeaders,
-  createRateLimiter,
+  createCorsMiddleware,
+  createRateLimiterWithHealth,
   resolveTrustProxySetting,
   type DeploymentPlatform,
   type RateLimitStore,
@@ -40,24 +41,41 @@ const SubTypeSchema = z.enum([
   'other_opportunity',
 ]);
 
+const sanitizeControlChars = (val: string) =>
+  val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
+
 const CheckUrlBodySchema = z.object({
   url: z
     .string()
-    .trim()
-    .min(3, 'Please enter a website URL to check.')
-    .max(2048, 'URL exceeds maximum allowed length (2048 characters).'),
+    .transform(sanitizeControlChars)
+    .pipe(
+      z
+        .string()
+        .trim()
+        .min(3, 'Please enter a website URL to check.')
+        .max(2048, 'URL exceeds maximum allowed length (2048 characters).')
+    ),
   language: LanguageSchema.optional(),
 });
 
 const CheckTextBodySchema = z.object({
   content: z
     .string()
-    .trim()
-    .min(5, 'Please paste the message or opportunity details to check.')
-    .max(8000, 'Text exceeds maximum allowed length (8000 characters).'),
+    .transform(sanitizeControlChars)
+    .pipe(
+      z
+        .string()
+        .trim()
+        .min(5, 'Please paste the message or opportunity details to check.')
+        .max(8000, 'Text exceeds maximum allowed length (8000 characters).')
+    ),
   subType: SubTypeSchema.optional(),
   language: LanguageSchema.optional(),
-  senderInfo: z.string().trim().max(240).optional(),
+  senderInfo: z
+    .string()
+    .transform(sanitizeControlChars)
+    .pipe(z.string().trim().max(240))
+    .optional(),
 });
 
 const GenerateAdviceBodySchema = z.object({
@@ -76,26 +94,31 @@ export interface CreateAppOptions {
   rateLimitStore?: RateLimitStore;
   rateLimitWindowMs?: number;
   rateLimitMaxRequests?: number;
+  allowedOrigins?: string[];
+  probeRedisOnHealth?: boolean;
 }
 
 export function createApp(options?: CreateAppOptions) {
   const app = express();
+  app.disable('x-powered-by');
   const trustProxy = options?.trustProxy ?? resolveTrustProxySetting();
   app.set('trust proxy', trustProxy);
 
   app.use(applySecurityHeaders);
+  app.use('/api', createCorsMiddleware(options?.allowedOrigins));
   app.use(express.json({ limit: '32kb' }));
 
-  const apiLimiter = createRateLimiter({
+  const rateLimitCtrl = createRateLimiterWithHealth({
     windowMs: options?.rateLimitWindowMs ?? 60_000,
     maxRequests: options?.rateLimitMaxRequests ?? 30,
     store: options?.rateLimitStore,
     trustProxy,
     platform: options?.platform,
+    probeRedisOnHealth: options?.probeRedisOnHealth,
   });
-  app.use('/api', apiLimiter);
+  app.use('/api', rateLimitCtrl.middleware);
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', async (_req: Request, res: Response) => {
     const hasGemini = Boolean(
       process.env.GEMINI_API_KEY?.trim() &&
         process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
@@ -104,6 +127,7 @@ export function createApp(options?: CreateAppOptions) {
       process.env.GOOGLE_SAFE_BROWSING_API_KEY?.trim()
     );
     const hasUrlhausKey = Boolean(process.env.URLHAUS_AUTH_KEY?.trim());
+    const rateLimitHealth = await rateLimitCtrl.getHealthStatus();
 
     res.json({
       status: 'ok',
@@ -115,6 +139,11 @@ export function createApp(options?: CreateAppOptions) {
         googleDns: true,
         googleSafeBrowsing: hasSafeBrowsing,
         urlhausConfigured: hasUrlhausKey,
+        distributedRateLimit: rateLimitHealth.mode === 'distributed',
+      },
+      rateLimit: {
+        mode: rateLimitHealth.mode,
+        redisStatus: rateLimitHealth.redisStatus,
       },
     });
   });

@@ -90,24 +90,67 @@ export function detectDeploymentPlatform(
   return 'standard';
 }
 
+const TRUST_PROXY_KEYWORDS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
+function stripOuterQuotes(value: string): string {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function resolveTrustProxySetting(
   env: NodeJS.ProcessEnv = process.env
 ): boolean | number | string {
-  const raw = env.TRUST_PROXY?.trim();
-  if (raw) {
-    const lower = raw.toLowerCase();
-    if (lower === 'true') return true;
-    if (lower === 'false') return false;
-    if (/^\d+$/.test(raw)) return Number(raw);
-    return raw;
-  }
-
   const platform = detectDeploymentPlatform(env);
-  if (platform === 'vercel' || platform === 'cloudrun') {
-    return 1;
+  const platformDefault: boolean | number =
+    platform === 'vercel' || platform === 'cloudrun' ? 1 : false;
+
+  const raw = env.TRUST_PROXY ? stripOuterQuotes(env.TRUST_PROXY) : '';
+  if (!raw) {
+    return platformDefault;
   }
 
-  return false;
+  const lower = raw.toLowerCase();
+  if (lower === 'false') return false;
+  if (lower === 'true') {
+    // Never blindly trust all hops behind Cloud Run / Vercel (prevents X-Forwarded-For leftmost spoofing)
+    if (platform === 'cloudrun' || platform === 'vercel') {
+      console.warn(
+        `[LetCheck] TRUST_PROXY=true is unsafe on ${platform}; clamping to 1 trusted proxy hop.`
+      );
+      return 1;
+    }
+    return true;
+  }
+  if (/^\d+$/.test(raw)) {
+    const hops = Number(raw);
+    return hops >= 0 && hops <= 10 ? hops : platformDefault;
+  }
+  if (TRUST_PROXY_KEYWORDS.has(lower)) {
+    return lower;
+  }
+
+  // Validate single IP or CIDR subnet before passing to Express trust proxy
+  const [ipPart, prefixPart] = raw.split('/');
+  const ipVersion = net.isIP(ipPart);
+  if (ipVersion === 4 || ipVersion === 6) {
+    if (prefixPart === undefined) return raw;
+    const prefix = Number(prefixPart);
+    const maxPrefix = ipVersion === 4 ? 32 : 128;
+    if (/^\d+$/.test(prefixPart) && prefix >= 0 && prefix <= maxPrefix) {
+      return raw;
+    }
+  }
+
+  console.warn(
+    '[LetCheck] Ignoring invalid TRUST_PROXY value; using platform-safe default.'
+  );
+  return platformDefault;
 }
 
 export interface ClientIpResolution {
@@ -265,23 +308,282 @@ redis.call('PEXPIRE', key, window)
 return {1, limit - (count + 1), now}
 `.trim();
 
+export type UpstashRedisHealthStatus =
+  | 'CONFIGURED'
+  | 'CONNECTED'
+  | 'DISCONNECTED'
+  | 'AUTHENTICATION_ERROR'
+  | 'NOT_CONFIGURED';
+
+export type UpstashConfigState = 'NOT_CONFIGURED' | 'INVALID_CONFIG' | 'CONFIGURED';
+
+export interface UpstashConfigValidation {
+  state: UpstashConfigState;
+  hasUrl: boolean;
+  hasToken: boolean;
+  restUrl?: string;
+  restToken?: string;
+  reason?: string;
+}
+
+export interface RateLimitHealthSnapshot {
+  mode: 'distributed' | 'in_memory_fallback' | 'in_memory';
+  redisStatus: UpstashRedisHealthStatus;
+}
+
+export class UpstashRedisError extends Error {
+  public readonly category: 'AUTHENTICATION_ERROR' | 'DISCONNECTED';
+
+  constructor(
+    category: 'AUTHENTICATION_ERROR' | 'DISCONNECTED',
+    message: string
+  ) {
+    super(message);
+    this.name = 'UpstashRedisError';
+    this.category = category;
+  }
+}
+
+export function redactUpstashSecrets(
+  message: string,
+  restUrl?: string,
+  restToken?: string
+): string {
+  let clean = message;
+  if (restToken) {
+    clean = clean.split(restToken).join('[REDACTED_TOKEN]');
+  }
+  if (restUrl) {
+    clean = clean.split(restUrl).join('[REDACTED_REDIS_URL]');
+  }
+  return clean
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+=*/gi, '$1[REDACTED]')
+    .replace(/https?:\/\/[^/\s]+upstash\.io[^\s]*/gi, '[REDACTED_REDIS_URL]');
+}
+
+export function validateUpstashConfig(
+  env: NodeJS.ProcessEnv = process.env
+): UpstashConfigValidation {
+  let restUrl = env.UPSTASH_REDIS_REST_URL
+    ? stripOuterQuotes(env.UPSTASH_REDIS_REST_URL)
+    : '';
+  let restToken = env.UPSTASH_REDIS_REST_TOKEN
+    ? stripOuterQuotes(env.UPSTASH_REDIS_REST_TOKEN)
+    : '';
+
+  if (restUrl.startsWith('UPSTASH_REDIS_REST_URL=')) {
+    restUrl = stripOuterQuotes(restUrl.slice('UPSTASH_REDIS_REST_URL='.length));
+  }
+  if (restToken.startsWith('UPSTASH_REDIS_REST_TOKEN=')) {
+    restToken = stripOuterQuotes(restToken.slice('UPSTASH_REDIS_REST_TOKEN='.length));
+  }
+  if (/^Bearer\s+/i.test(restToken)) {
+    restToken = restToken.replace(/^Bearer\s+/i, '').trim();
+  }
+
+  const hasUrl = Boolean(restUrl);
+  const hasToken = Boolean(restToken);
+
+  if (!hasUrl && !hasToken) {
+    return {
+      state: 'NOT_CONFIGURED',
+      hasUrl: false,
+      hasToken: false,
+    };
+  }
+
+  if (!hasUrl || !hasToken) {
+    return {
+      state: 'INVALID_CONFIG',
+      hasUrl,
+      hasToken,
+      reason: !hasUrl
+        ? 'UPSTASH_REDIS_REST_TOKEN is set without UPSTASH_REDIS_REST_URL.'
+        : 'UPSTASH_REDIS_REST_URL is set without UPSTASH_REDIS_REST_TOKEN.',
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(restUrl);
+  } catch {
+    return {
+      state: 'INVALID_CONFIG',
+      hasUrl: true,
+      hasToken: true,
+      reason: 'UPSTASH_REDIS_REST_URL is not a valid URL.',
+    };
+  }
+
+  if (parsed.protocol !== 'https:') {
+    return {
+      state: 'INVALID_CONFIG',
+      hasUrl: true,
+      hasToken: true,
+      reason: 'UPSTASH_REDIS_REST_URL must use the https:// protocol.',
+    };
+  }
+
+  if (parsed.username || parsed.password) {
+    return {
+      state: 'INVALID_CONFIG',
+      hasUrl: true,
+      hasToken: true,
+      reason: 'UPSTASH_REDIS_REST_URL must not embed URL credentials; pass credentials via UPSTASH_REDIS_REST_TOKEN.',
+    };
+  }
+
+  return {
+    state: 'CONFIGURED',
+    hasUrl: true,
+    hasToken: true,
+    restUrl: restUrl.replace(/\/+$/, ''),
+    restToken,
+  };
+}
+
 export class UpstashRedisRestRateLimitStore implements RateLimitStore {
   public readonly kind = 'upstash-redis-rest';
   private readonly restUrl: string;
   private readonly restToken: string;
   private readonly keyPrefix: string;
   private readonly fetchFn: typeof fetch;
+  private readonly timeoutMs: number;
 
   constructor(options: {
     restUrl: string;
     restToken: string;
     keyPrefix?: string;
     fetchFn?: typeof fetch;
+    timeoutMs?: number;
   }) {
-    this.restUrl = options.restUrl.replace(/\/+$/, '');
-    this.restToken = options.restToken;
+    const trimmedUrl = options.restUrl.trim().replace(/\/+$/, '');
+    const trimmedToken = options.restToken.trim();
+
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmedUrl);
+    } catch {
+      throw new UpstashRedisError(
+        'DISCONNECTED',
+        'Invalid Upstash Redis REST URL.'
+      );
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new UpstashRedisError(
+        'DISCONNECTED',
+        'Upstash Redis REST URL must use HTTPS.'
+      );
+    }
+    if (!trimmedToken) {
+      throw new UpstashRedisError(
+        'AUTHENTICATION_ERROR',
+        'Upstash Redis REST token is empty.'
+      );
+    }
+
+    this.restUrl = trimmedUrl;
+    this.restToken = trimmedToken;
     this.keyPrefix = options.keyPrefix ?? 'letcheck:rl:';
     this.fetchFn = options.fetchFn ?? fetch;
+    this.timeoutMs = options.timeoutMs ?? 2000;
+  }
+
+  private async executeCommand(command: string[]): Promise<unknown> {
+    let response: globalThis.Response;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error(`Upstash Redis request timed out after ${this.timeoutMs}ms.`));
+        }, this.timeoutMs);
+      });
+
+      response = await Promise.race([
+        this.fetchFn(this.restUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.restToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(command),
+          signal: controller.signal,
+        }),
+        timeoutPromise,
+      ]);
+    } catch (err) {
+      const msg = redactUpstashSecrets(
+        err instanceof Error ? err.message : 'Network error connecting to Redis.',
+        this.restUrl,
+        this.restToken
+      );
+      throw new UpstashRedisError('DISCONNECTED', msg);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      throw new UpstashRedisError(
+        'AUTHENTICATION_ERROR',
+        `Redis REST authentication failed (HTTP ${response.status}).`
+      );
+    }
+
+    if (!response.ok) {
+      throw new UpstashRedisError(
+        'DISCONNECTED',
+        `Redis REST endpoint returned HTTP ${response.status}.`
+      );
+    }
+
+    let payload: { result?: unknown; error?: string };
+    try {
+      payload = (await response.json()) as { result?: unknown; error?: string };
+    } catch {
+      throw new UpstashRedisError(
+        'DISCONNECTED',
+        'Redis REST endpoint returned a malformed JSON response.'
+      );
+    }
+
+    if (payload.error) {
+      const safeErr = redactUpstashSecrets(
+        String(payload.error),
+        this.restUrl,
+        this.restToken
+      );
+      const isAuthErr = /unauthorized|invalid\s*token|wrongpass|noauth|noperm|auth/i.test(
+        safeErr
+      );
+      throw new UpstashRedisError(
+        isAuthErr ? 'AUTHENTICATION_ERROR' : 'DISCONNECTED',
+        safeErr
+      );
+    }
+
+    return payload.result;
+  }
+
+  async ping(): Promise<boolean> {
+    const res = await this.executeCommand(['PING']);
+    return res === 'PONG';
+  }
+
+  async checkHealth(): Promise<UpstashRedisHealthStatus> {
+    try {
+      const pong = await this.ping();
+      if (!pong) return 'DISCONNECTED';
+      // Verify read-only Lua EVAL capability without touching any rate-limit keys
+      const evalRes = await this.executeCommand(['EVAL', 'return 1', '0']);
+      return Number(evalRes) === 1 ? 'CONNECTED' : 'DISCONNECTED';
+    } catch (err) {
+      if (err instanceof UpstashRedisError) {
+        return err.category;
+      }
+      return 'DISCONNECTED';
+    }
   }
 
   async consume(
@@ -293,41 +595,27 @@ export class UpstashRedisRestRateLimitStore implements RateLimitStore {
     const redisKey = `${this.keyPrefix}${key}`;
     const member = `${now}-${crypto.randomUUID()}`;
 
-    const response = await this.fetchFn(this.restUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.restToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify([
-        'EVAL',
-        SLIDING_WINDOW_LUA,
-        '1',
-        redisKey,
-        String(now),
-        String(windowMs),
-        String(maxRequests),
-        member,
-      ]),
-      signal: AbortSignal.timeout(2000),
-    });
+    const rawResult = await this.executeCommand([
+      'EVAL',
+      SLIDING_WINDOW_LUA,
+      '1',
+      redisKey,
+      String(now),
+      String(windowMs),
+      String(maxRequests),
+      member,
+    ]);
 
-    if (!response.ok) {
-      throw new Error(`Upstash Redis REST returned HTTP ${response.status}`);
+    if (!Array.isArray(rawResult) || rawResult.length < 3) {
+      throw new UpstashRedisError(
+        'DISCONNECTED',
+        'Unexpected Redis EVAL response payload.'
+      );
     }
 
-    const payload = (await response.json()) as {
-      result?: [number | string, number | string, number | string];
-      error?: string;
-    };
-
-    if (payload.error || !Array.isArray(payload.result)) {
-      throw new Error(payload.error || 'Malformed Upstash Redis REST response');
-    }
-
-    const allowed = Number(payload.result[0]) === 1;
-    const remaining = Math.max(0, Number(payload.result[1]) || 0);
-    const oldestTs = Number(payload.result[2]) || now;
+    const allowed = Number(rawResult[0]) === 1;
+    const remaining = Math.max(0, Number(rawResult[1]) || 0);
+    const oldestTs = Number(rawResult[2]) || now;
     const retryAfterSeconds = allowed
       ? 0
       : Math.max(1, Math.ceil((oldestTs + windowMs - now) / 1000));
@@ -337,18 +625,27 @@ export class UpstashRedisRestRateLimitStore implements RateLimitStore {
 }
 
 let warnedInMemoryProduction = false;
+let warnedInvalidUpstashConfig = false;
 
 export function createDefaultRateLimitStore(
   env: NodeJS.ProcessEnv = process.env
 ): RateLimitStore {
-  const restUrl = env.UPSTASH_REDIS_REST_URL?.trim();
-  const restToken = env.UPSTASH_REDIS_REST_TOKEN?.trim();
+  const validation = validateUpstashConfig(env);
 
-  if (restUrl && restToken) {
-    return new UpstashRedisRestRateLimitStore({ restUrl, restToken });
+  if (validation.state === 'CONFIGURED' && validation.restUrl && validation.restToken) {
+    return new UpstashRedisRestRateLimitStore({
+      restUrl: validation.restUrl,
+      restToken: validation.restToken,
+    });
   }
 
-  if (
+  if (validation.state === 'INVALID_CONFIG' && !warnedInvalidUpstashConfig) {
+    warnedInvalidUpstashConfig = true;
+    console.error(
+      `[LetCheck] Invalid Upstash Redis configuration: ${validation.reason ?? 'configuration error'} Falling back to per-instance in-memory rate limiting.`
+    );
+  } else if (
+    validation.state === 'NOT_CONFIGURED' &&
     !warnedInMemoryProduction &&
     (env.VERCEL === '1' || Boolean(env.VERCEL_ENV) || env.NODE_ENV === 'production')
   ) {
@@ -361,20 +658,30 @@ export function createDefaultRateLimitStore(
   return new MemoryRateLimitStore();
 }
 
-export function createRateLimiter(options?: {
+export function createRateLimiterWithHealth(options?: {
   windowMs?: number;
   maxRequests?: number;
   store?: RateLimitStore;
   fallbackStore?: RateLimitStore;
   trustProxy?: boolean | number | string;
   platform?: DeploymentPlatform;
+  env?: NodeJS.ProcessEnv;
+  probeRedisOnHealth?: boolean;
 }) {
   const windowMs = options?.windowMs ?? 60_000;
   const maxRequests = options?.maxRequests ?? 30;
-  const primaryStore = options?.store ?? createDefaultRateLimitStore();
+  const env = options?.env ?? process.env;
+  const configValidation = options?.store
+    ? null
+    : validateUpstashConfig(env);
+  const primaryStore = options?.store ?? createDefaultRateLimitStore(env);
   const fallbackStore = options?.fallbackStore ?? new MemoryRateLimitStore();
+  const probeRedisOnHealth = options?.probeRedisOnHealth ?? true;
 
-  return async (
+  let runtimeFallbackReason: 'DISCONNECTED' | 'AUTHENTICATION_ERROR' | null = null;
+  let lastLoggedFallbackAt = 0;
+
+  const middleware = async (
     req: Request,
     res: Response,
     next: NextFunction
@@ -387,8 +694,28 @@ export function createRateLimiter(options?: {
     let decision: RateLimitDecision;
     try {
       decision = await primaryStore.consume(resolved.key, windowMs, maxRequests);
-    } catch {
-      // Fall back to local sliding-window store if distributed store is temporarily unreachable
+      if (runtimeFallbackReason !== null) {
+        runtimeFallbackReason = null;
+      }
+    } catch (err) {
+      const category: 'AUTHENTICATION_ERROR' | 'DISCONNECTED' =
+        err instanceof UpstashRedisError && err.category === 'AUTHENTICATION_ERROR'
+          ? 'AUTHENTICATION_ERROR'
+          : 'DISCONNECTED';
+      runtimeFallbackReason = category;
+
+      const now = Date.now();
+      if (now - lastLoggedFallbackAt >= 30_000) {
+        lastLoggedFallbackAt = now;
+        const safeMsg = redactUpstashSecrets(
+          err instanceof Error ? err.message : 'Redis store error'
+        );
+        console.error(
+          `[LetCheck] Distributed rate-limit store unavailable (${category}: ${safeMsg}). Using local in-memory fallback policy.`
+        );
+      }
+
+      // Explicit fallback policy: degrade to local sliding-window store so traffic remains protected without permanent lockouts
       try {
         decision = await fallbackStore.consume(
           resolved.key,
@@ -396,7 +723,6 @@ export function createRateLimiter(options?: {
           maxRequests
         );
       } catch {
-        // Never permanently block requests if all limit stores fail
         next();
         return;
       }
@@ -417,6 +743,51 @@ export function createRateLimiter(options?: {
 
     next();
   };
+
+  const getHealthStatus = async (): Promise<RateLimitHealthSnapshot> => {
+    if (primaryStore instanceof UpstashRedisRestRateLimitStore) {
+      if (!probeRedisOnHealth) {
+        return runtimeFallbackReason
+          ? { mode: 'in_memory_fallback', redisStatus: runtimeFallbackReason }
+          : { mode: 'distributed', redisStatus: 'CONFIGURED' };
+      }
+
+      const liveStatus = await primaryStore.checkHealth();
+      if (liveStatus === 'CONNECTED') {
+        runtimeFallbackReason = null;
+        return { mode: 'distributed', redisStatus: 'CONNECTED' };
+      }
+      runtimeFallbackReason =
+        liveStatus === 'AUTHENTICATION_ERROR'
+          ? 'AUTHENTICATION_ERROR'
+          : 'DISCONNECTED';
+      return { mode: 'in_memory_fallback', redisStatus: liveStatus };
+    }
+
+    if (configValidation?.state === 'INVALID_CONFIG') {
+      return { mode: 'in_memory_fallback', redisStatus: 'DISCONNECTED' };
+    }
+
+    return { mode: 'in_memory', redisStatus: 'NOT_CONFIGURED' };
+  };
+
+  return {
+    middleware,
+    getHealthStatus,
+    primaryStore,
+    fallbackStore,
+  };
+}
+
+export function createRateLimiter(options?: {
+  windowMs?: number;
+  maxRequests?: number;
+  store?: RateLimitStore;
+  fallbackStore?: RateLimitStore;
+  trustProxy?: boolean | number | string;
+  platform?: DeploymentPlatform;
+}) {
+  return createRateLimiterWithHealth(options).middleware;
 }
 
 export function applySecurityHeaders(
@@ -426,6 +797,7 @@ export function applySecurityHeaders(
 ): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
   res.setHeader(
     'Permissions-Policy',
     'camera=(), microphone=(), geolocation=()'
@@ -433,3 +805,104 @@ export function applySecurityHeaders(
   res.setHeader('Cache-Control', 'no-store');
   next();
 }
+
+export function normalizeAllowedOrigin(rawOrigin: string): string | null {
+  const candidate = stripOuterQuotes(rawOrigin);
+  if (!candidate || candidate === '*' || candidate.endsWith('/')) {
+    return null;
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (
+      (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+      parsed.pathname !== '/' ||
+      Boolean(parsed.search) ||
+      Boolean(parsed.hash) ||
+      Boolean(parsed.username) ||
+      Boolean(parsed.password)
+    ) {
+      return null;
+    }
+    return parsed.origin.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+export function createCorsMiddleware(allowedOrigins?: string[]) {
+  const rawList =
+    allowedOrigins ??
+    (process.env.ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const configuredOrigins = new Set<string>();
+  for (const entry of rawList) {
+    const normalized = normalizeAllowedOrigin(entry);
+    if (normalized) {
+      configuredOrigins.add(normalized);
+    }
+  }
+
+  const appUrl = process.env.APP_URL ? stripOuterQuotes(process.env.APP_URL) : '';
+  if (appUrl && appUrl !== 'MY_APP_URL') {
+    try {
+      configuredOrigins.add(new URL(appUrl).origin.toLowerCase());
+    } catch {
+      // Ignore malformed APP_URL placeholder
+    }
+  }
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const originHeader = req.headers.origin;
+    if (!originHeader) {
+      next();
+      return;
+    }
+
+    let requestOrigin: string;
+    try {
+      requestOrigin = new URL(originHeader).origin.toLowerCase();
+    } catch {
+      res.status(403).json({ error: 'Invalid Origin header.' });
+      return;
+    }
+
+    const forwardedHost = req.headers['x-forwarded-host'];
+    const hostHeader =
+      (Array.isArray(forwardedHost) ? forwardedHost[0] : forwardedHost) ??
+      req.headers.host;
+
+    let sameHostOrigin = false;
+    if (hostHeader) {
+      const cleanHost = hostHeader.split(',')[0].trim().toLowerCase();
+      const parsedHost = new URL(requestOrigin).host.toLowerCase();
+      sameHostOrigin = parsedHost === cleanHost;
+    }
+
+    const isAllowed = sameHostOrigin || configuredOrigins.has(requestOrigin);
+    if (!isAllowed) {
+      if (req.method === 'OPTIONS') {
+        res.status(403).json({ error: 'Cross-origin request blocked by CORS policy.' });
+        return;
+      }
+      // Do not grant Access-Control-Allow-Origin to disallowed origins
+      next();
+      return;
+    }
+
+    res.setHeader('Access-Control-Allow-Origin', originHeader);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    next();
+  };
+}
+

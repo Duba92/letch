@@ -124,6 +124,7 @@ function formatPlainTextReport(report: AnalysisReport): string {
     '',
     `SUMMARY:`,
     report.summary,
+    ...(report.risk_rationale ? ['', `RISK RATIONALE:`, report.risk_rationale] : []),
     '',
     `WHAT LETCHECK FOUND:`,
     ...(report.verified_evidence.length
@@ -133,7 +134,12 @@ function formatPlainTextReport(report: AnalysisReport): string {
     `WHY IT MAY BE DANGEROUS:`,
     ...(report.suspicious_indicators.length
       ? report.suspicious_indicators.map((i) => `- ${i}`)
-      : ['- No obvious danger signs detected.']),
+      : [
+          report.status === 'UNKNOWN' ||
+          report.metadata.analysis_mode === 'limited_local'
+            ? '- Required analysis could not finish completely, so warning signs could not be ruled out.'
+            : '- No strong danger signs detected in completed checks.',
+        ]),
     '',
     `NOT VERIFIED AUTOMATICALLY:`,
     ...(report.unverified_information.length
@@ -151,6 +157,12 @@ function formatPlainTextReport(report: AnalysisReport): string {
     '',
     `IF YOU ALREADY CLICKED, PAID, OR SHARED INFORMATION:`,
     ...report.actions_if_already_affected.map((a) => `- ${a}`),
+    '',
+    `SOURCES CHECKED:`,
+    ...report.sources.map(
+      (s) =>
+        `- ${s.name} [${s.verdictLabel ?? s.status.toUpperCase()}${s.checkedAt ? ` @ ${s.checkedAt}` : ''}]: ${s.note}`
+    ),
   ];
   return lines.join('\n');
 }
@@ -162,6 +174,7 @@ export function ResultsView({
   onNewCheck,
 }: ResultsViewProps) {
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState(false);
   const [affectedTab, setAffectedTab] = useState<AffectedTab>(() =>
     pickDefaultAffectedTab(report)
   );
@@ -175,6 +188,7 @@ export function ResultsView({
     setCustomAdvice(null);
     setAdviceUpdated(false);
     setAdviceError(null);
+    setCopyError(false);
   }, [report]);
 
   useEffect(() => {
@@ -197,12 +211,36 @@ export function ResultsView({
   );
 
   const handleCopy = async () => {
+    const plainText = formatPlainTextReport(report);
+    setCopyError(false);
     try {
-      await navigator.clipboard.writeText(formatPlainTextReport(report));
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(plainText);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
-      // Clipboard API unavailable in restricted context; silently ignore
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = plainText;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(textarea);
+        if (ok) {
+          setCopied(true);
+          setTimeout(() => setCopied(false), 2500);
+          return;
+        }
+      } catch {
+        // Fallback copy blocked
+      }
+      setCopyError(true);
     }
   };
 
@@ -324,6 +362,9 @@ export function ResultsView({
               <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{t.results.startNewCheck}</span>
             </button>
+            {copyError && (
+              <p className="w-full text-xs text-slate-700 mt-1">{t.results.copyFailedNote}</p>
+            )}
           </div>
         </div>
       </div>
@@ -348,6 +389,12 @@ export function ResultsView({
           <p className="text-slate-700 text-base leading-relaxed">
             {report.summary}
           </p>
+          {report.risk_rationale && (
+            <p className="mt-2.5 text-sm text-slate-600 leading-relaxed">
+              <strong className="text-slate-800">{t.results.riskRationaleLabel}:</strong>{' '}
+              {report.risk_rationale}
+            </p>
+          )}
 
           <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/70">
@@ -381,6 +428,46 @@ export function ResultsView({
               </ul>
             </div>
           </div>
+
+          {/* Transparent Scannable Source Summary Strip */}
+          {report.sources.length > 0 && (
+            <div className="mt-4 pt-4 border-t border-slate-200/80">
+              <p className="text-xs font-bold text-slate-700 mb-2">
+                {t.results.sourcesCheckedLabel}
+              </p>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-600">
+                {report.sources.map((src, idx) => {
+                  const badge =
+                    src.verdictLabel ??
+                    (src.status === 'threat_found'
+                      ? 'MATCH'
+                      : src.status === 'checked'
+                        ? 'CHECKED'
+                        : src.status === 'not_checked'
+                          ? 'NOT CHECKED'
+                          : src.status === 'unavailable'
+                            ? 'UNAVAILABLE'
+                            : 'ERROR');
+                  return (
+                    <span key={idx} className="inline-flex items-center gap-1.5">
+                      <span className="font-medium text-slate-800">{src.name}:</span>
+                      <span
+                        className={`font-mono font-semibold ${
+                          src.status === 'threat_found'
+                            ? 'text-red-700'
+                            : src.status === 'checked'
+                              ? 'text-emerald-700'
+                              : 'text-slate-500'
+                        }`}
+                      >
+                        {badge}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* 3. Why it may be dangerous */}
@@ -402,7 +489,10 @@ export function ResultsView({
             </ul>
           ) : (
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-              {t.results.noDangerSigns}
+              {report.status === 'UNKNOWN' ||
+              report.metadata.analysis_mode === 'limited_local'
+                ? t.results.noDangerSignsIncomplete
+                : t.results.noDangerSigns}
             </p>
           )}
         </div>
@@ -567,28 +657,53 @@ export function ResultsView({
             <span>{t.results.technicalDetailsToggle}</span>
           </summary>
           <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-            {report.sources.map((src, idx) => (
-              <div
-                key={idx}
-                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col gap-1"
-              >
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="font-semibold text-slate-900">{src.name}</span>
-                  <span
-                    className={`font-mono font-semibold ${
-                      src.status === 'threat_found'
-                        ? 'text-red-700'
-                        : src.status === 'checked'
-                          ? 'text-emerald-700'
-                          : 'text-slate-500'
-                    }`}
-                  >
-                    {src.status.toUpperCase()}
-                  </span>
+            {report.sources.map((src, idx) => {
+              const badge =
+                src.verdictLabel ??
+                (src.status === 'threat_found'
+                  ? 'MATCH'
+                  : src.status === 'checked'
+                    ? 'CHECKED'
+                    : src.status === 'not_checked'
+                      ? 'NOT CHECKED'
+                      : src.status === 'unavailable'
+                        ? 'UNAVAILABLE'
+                        : 'ERROR');
+              const srcTime = src.checkedAt
+                ? new Date(src.checkedAt).toLocaleTimeString('en-US', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })
+                : null;
+              return (
+                <div
+                  key={idx}
+                  className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col gap-1"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-slate-900">{src.name}</span>
+                    <span
+                      className={`font-mono font-semibold ${
+                        src.status === 'threat_found'
+                          ? 'text-red-700'
+                          : src.status === 'checked'
+                            ? 'text-emerald-700'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {badge}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 leading-relaxed">{src.note}</p>
+                  {srcTime && (
+                    <p className="text-[11px] font-mono text-slate-400 tabular-nums">
+                      {srcTime}
+                    </p>
+                  )}
                 </div>
-                <p className="text-xs text-slate-600 leading-relaxed">{src.note}</p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </details>
       </div>

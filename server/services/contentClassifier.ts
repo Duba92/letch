@@ -113,9 +113,18 @@ export function classifySubmission(rawInput: string): AutoClassificationResult {
     };
   }
 
-  // 5. Payment requests (explicit fee/invoice/transfer/wallet payment instructions without job/investment context)
+  const looksLikeLegitConfirmation =
+    /\b(payment\s+(?:was\s+)?(?:processed|confirmed|received|completed|successful|approved)|card\s+payment\s+of\b.{0,30}\b(?:approved|authorized|billed|completed)|thank\s+you\s+for\s+your\s+payment|subscription\s+(?:renewed|payment|receipt)|order\s+(?:confirmed|receipt)|invoice\s*#?[a-z0-9-]*\s+paid|no\s+action\s+(?:is\s+)?required)\b/i.test(
+      lower
+    ) &&
+    !/\b(trc20|erc20|gift\s*card|wallet\s*address|registration\s*fee|processing\s*fee|verification\s*fee|stamp\s*duty|release\s*fee|refundable\s*(?:\$\d+\s*)?(?:fee|deposit)|otp|pin|password|suspended)\b/i.test(
+      lower
+    );
+
+  // 5. Payment requests (explicit fee/invoice/transfer/wallet payment instructions without job/investment/receipt confirmation context)
   if (
-    /\b(invoice|payment\s*request|send\s*(?:money|payment|funds)|pay\s*(?:now|fee|deposit)|wire\s*transfer|wallet\s*address|trc20|erc20|gift\s*card|overdue\s*(?:bill|fee|balance)|clearance\s*fee|delivery\s*fee|customs\s*fee)\b/i.test(
+    !looksLikeLegitConfirmation &&
+    /\b(invoice|payment\s*request|send\s*(?:money|payment|funds)|pay\s*(?:now|fee|deposit|a\s*\$\d+)|wire\s*transfer|wallet\s*address|trc20|erc20|gift\s*card|overdue\s*(?:bill|fee|balance)|clearance\s*fee|delivery\s*fee|customs\s*fee|verification\s*fee|release\s*fee|stamp\s*duty)\b/i.test(
       lower
     )
   ) {
@@ -126,16 +135,20 @@ export function classifySubmission(rawInput: string): AutoClassificationResult {
     };
   }
 
-  // 6. Suspicious or transactional messages (SMS, WhatsApp, Telegram, Email alerts, OTPs, account notices)
+  // 6. Messages & notifications (SMS, WhatsApp, Telegram, Email alerts, OTPs, account/payment notices, script payloads)
   if (
-    /\b(otp|pin\b|password|verify\s*(?:your|account)|suspended|locked|whatsapp|telegram|dear\s*customer|bank\s*alert|click\s*(?:here|the\s*link)|subject:|from:|urgent|final\s*warning|winner|prize|lottery|parcel|delivery|send|pay|reply|account|bank|code|http|www\.|call\s+\+?[\d-]+|koodii|baankii|ergi|cufam)/i.test(
+    /\b(otp|pin\b|password|verify\s*(?:your|account)|suspended|locked|whatsapp|telegram|dear\s*(?:customer|user|member)|bank\s*alert|click\s*(?:here|the\s*link)|subject:|from:|urgent|final\s*warning|winner|prize|lottery|parcel|delivery|send|pay|payment|receipt|subscription|reply|account|bank|code|http|www\.|call\s+\+?[\d-]+|koodii|baankii|ergi|cufam)\b|<script|<iframe|on(?:error|load|click)\s*=|javascript:/i.test(
       lower
     )
   ) {
     let subType: InputSubType = 'sms';
     if (/\bwhatsapp\b/i.test(lower)) subType = 'whatsapp';
     else if (/\btelegram\b/i.test(lower)) subType = 'telegram';
-    else if (/\b(subject:|dear\s+|sincerely|regards,|@)\b/i.test(lower)) subType = 'email';
+    else if (
+      /\b(subject:|dear\s+|sincerely|regards,|receipt|subscription|@)\b/i.test(lower)
+    ) {
+      subType = 'email';
+    }
 
     return {
       mode: 'text',
