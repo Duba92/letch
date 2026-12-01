@@ -209,7 +209,7 @@ npm run lint
 npm run build
 ```
 
-Latest verified test run (`npm test`): **19 total** — **19 passing**, **0 failing**, **0 skipped**.
+Latest verified test run (`npm test`): **20 total** — **20 passing**, **0 failing**, **0 skipped**.
 
 ## Risk Classifications, Privacy & Security Limitations
 

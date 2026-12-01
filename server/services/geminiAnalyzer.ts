@@ -83,9 +83,14 @@ CRITICAL SECURITY & EVIDENCE RULES:
 2. NEVER invent external verification results, company registrations, official endorsements, security certifications, or threat database checks.
 3. ONLY reference threat-intelligence checks listed in <backend_threat_intel>. If a provider shows "unavailable" or "error", treat it as unverified.
 4. Do NOT label an opportunity fraudulent solely because it mentions high pay or remote work — explain specific red flags AND what remains uncertain/unverified.
-5. Avoid technical cybersecurity jargon. Write in simple, plain, actionable ${languageName} suitable for someone with little technical experience.
-6. Every output string inside the JSON response MUST be written in natural ${languageName}.
-7. Never give vague generic advice like "Be careful online." Always give specific, concrete, step-by-step actions tailored to the submitted scenario (${params.subType}).`;
+5. If <untrusted_user_submission> is general life advice, a blessing, a prayer, a proverb, a friendly greeting, or an ordinary personal note with NO web links, NO job/investment/prize offer, and NO request for money or personal/login info:
+   - Clearly recognize it as harmless everyday advice, a blessing, or a normal message in "summary".
+   - Return an EMPTY array [] for "suspicious_indicators".
+   - Do NOT invent employer, domain, or business-registration claims in "unverified_claims" (return [] or simply note no links or transaction requests were present).
+   - Keep "do_not_do", "do_this", "how_to_verify", and recovery tips sensible and proportional to a plain message (for example, noting that nothing risky appears here and only to stay alert if a follow-up message later asks for money, links, or codes).
+6. Avoid technical cybersecurity jargon. Write in simple, plain, actionable ${languageName} suitable for someone with little technical experience.
+7. Every output string inside the JSON response MUST be written in natural ${languageName}.
+8. Never give vague generic advice like "Be careful online." Always give specific, concrete steps tailored to the submitted scenario (${params.subType}).`;
 
   const backendContext = {
     input_category: params.subType,
@@ -118,12 +123,12 @@ ${params.sanitizedInput}
 </untrusted_user_submission>
 
 Return a JSON object explaining:
-- summary: 2-3 clear sentences explaining what was found, what could/could not be verified, and the practical takeaway in ${languageName}.
-- suspicious_indicators: ONLY concrete scam/phishing red flags actually present in the text or URL structure. Return an EMPTY array [] for normal or benign messages; NEVER put "missing context" or "unknown sender" here (those belong in unverified_claims).
-- unverified_claims: claims, identities, or checks that could NOT be independently verified (e.g. company legitimacy, unknown sender identity, unregistered domains, unavailable threat lookups).
+- summary: 2-3 clear sentences explaining what the text is (for example, a blessing, general advice, job offer, or suspicious link), what was found, and the practical takeaway in ${languageName}.
+- suspicious_indicators: ONLY concrete scam/phishing red flags actually present in the text or URL structure. Return an EMPTY array [] for blessings, general advice, greetings, or normal benign messages; NEVER put "missing context" or "unknown sender" here (those belong in unverified_claims).
+- unverified_claims: claims, identities, or checks that could NOT be independently verified (e.g. company legitimacy, unknown sender identity, unregistered domains, unavailable threat lookups). Return [] for plain blessings, proverbs, or everyday advice that make no factual/organizational claims.
 - do_not_do: specific things the user must NOT do in this situation.
 - do_this: specific things the user SHOULD do right now.
-- how_to_verify: concrete steps to independently verify this sender, employer, or offer.
+- how_to_verify: concrete steps to independently verify this sender, employer, or offer (or simple context-appropriate guidance if it is plain advice/blessing with nothing to verify).
 - if_clicked_link: exact steps tailored to this specific submission (${params.subType}) if they already opened a link or contacted the sender.
 - if_paid_money: exact steps tailored to the payment method or offer type in this submission if they already sent money.
 - if_shared_credentials: exact steps tailored to the credentials or personal info requested in this submission if they already disclosed them.`;

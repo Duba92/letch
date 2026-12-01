@@ -126,12 +126,11 @@ export function classifySubmission(rawInput: string): AutoClassificationResult {
     };
   }
 
-  // 6. Suspicious messages (SMS, WhatsApp, Telegram, Email alerts, OTPs, account notices)
+  // 6. Suspicious or transactional messages (SMS, WhatsApp, Telegram, Email alerts, OTPs, account notices)
   if (
-    /\b(otp|pin\b|password|verify\s*(?:your|account)|suspended|locked|whatsapp|telegram|dear\s*customer|bank\s*alert|click\s*(?:here|the\s*link)|subject:|from:|urgent|final\s*warning|winner|prize|lottery|parcel|delivery)\b/i.test(
+    /\b(otp|pin\b|password|verify\s*(?:your|account)|suspended|locked|whatsapp|telegram|dear\s*customer|bank\s*alert|click\s*(?:here|the\s*link)|subject:|from:|urgent|final\s*warning|winner|prize|lottery|parcel|delivery|send|pay|reply|account|bank|code|http|www\.|call\s+\+?[\d-]+|koodii|baankii|ergi|cufam)/i.test(
       lower
-    ) ||
-    trimmed.length < 360
+    )
   ) {
     let subType: InputSubType = 'sms';
     if (/\bwhatsapp\b/i.test(lower)) subType = 'whatsapp';
@@ -145,7 +144,7 @@ export function classifySubmission(rawInput: string): AutoClassificationResult {
     };
   }
 
-  // 7. Fallback other content
+  // 7. General text, advice, blessings, or other content
   return {
     mode: 'text',
     subType: 'other_opportunity',

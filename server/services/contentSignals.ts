@@ -10,6 +10,26 @@ export interface ContentSignalResult {
   signals: DeterministicSignal[];
   privacyWarningTriggered: boolean;
   sanitizedForModel: string;
+  isNonTransactionalText: boolean;
+}
+
+const TRANSACTIONAL_OR_SOLICITATION_REGEX =
+  /\b(http|https|www\.|click|tap|open\s+link|send|pay|paid|transfer|deposit|withdraw|money|cash|dollar|usd|birr|bank|account|login|sign\s*in|verify|verification|confirm|job|work|hire|hiring|salary|earn|earning|(?:passive|daily|weekly|extra|guaranteed)\s+income|profit|invest|investment|roi|crypto|bitcoin|btc|usdt|trc20|erc20|wallet|gift\s*card|whatsapp|telegram|phone|call|text\s*me|dm\s*me|reply|email|prize|won|winner|lottery|grant|scholarship|parcel|package|customs|delivery|invoice|fee|charge|code|otp|pin|password|passcode|cvv|passport|id\s*card|kaffaltii|maallaqa|hojii|baankii|ergi|koodii|linkii|invastimantii)\b|[@$€£¥₿]|\d{4,}/i;
+
+function looksLikeNonTransactionalText(
+  content: string,
+  subType: InputSubType,
+  signals: DeterministicSignal[]
+): boolean {
+  if (signals.length > 0 || subType !== 'other_opportunity') {
+    return false;
+  }
+  const trimmed = content.trim();
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length < 2) {
+    return false;
+  }
+  return !TRANSACTIONAL_OR_SOLICITATION_REGEX.test(trimmed);
 }
 
 function t(lang: Language, en: string, om: string): string {
@@ -215,5 +235,6 @@ export function detectDeterministicContentSignals(
     signals,
     privacyWarningTriggered: triggered,
     sanitizedForModel: redactedText,
+    isNonTransactionalText: looksLikeNonTransactionalText(content, subType, signals),
   };
 }

@@ -30,6 +30,7 @@ function buildAuthoritativeSummary(params: {
   indicatorCount: number;
   threatMatchCount: number;
   cleanLookupCount: number;
+  isNonTransactionalText?: boolean;
 }): string {
   const {
     status,
@@ -40,6 +41,7 @@ function buildAuthoritativeSummary(params: {
     indicatorCount,
     threatMatchCount,
     cleanLookupCount,
+    isNonTransactionalText = false,
   } = params;
 
   if (status === 'MALICIOUS') {
@@ -78,6 +80,17 @@ function buildAuthoritativeSummary(params: {
   }
 
   // NO KNOWN THREAT
+  if (isNonTransactionalText) {
+    if (aiAvailable && aiSummary) {
+      return aiSummary;
+    }
+    return t(
+      language,
+      'This looks like everyday text, general advice, or a blessing with no web links, payment requests, or scam warning signs detected.',
+      'Kun barreeffama idilee, gorsa waliigalaa, ykn eebba linkii weebii, gaaffii kaffaltii, fi mallattoo gowwoomsaa hin qabne fakkaata.'
+    );
+  }
+
   const cautionNote = t(
     language,
     'This result is not a guarantee of safety — new or private scams may not appear in security databases yet.',
@@ -241,7 +254,7 @@ export async function runTextCheckPipeline(params: {
     validTargets.length > 0 ? await threatIntel.checkUrls(validTargets) : [];
 
   const aiResult =
-    combinedText.trim().length >= 15
+    combinedText.trim().length >= 15 || contentSignals.isNonTransactionalText
       ? await interpretWithAi({
           mode: 'text',
           subType: params.subType,
@@ -264,6 +277,7 @@ export async function runTextCheckPipeline(params: {
     aiSignals: aiResult.data?.suspicious_indicators ?? [],
     aiAvailable: aiResult.available,
     aiErrorReason: aiResult.errorReason,
+    isNonTransactionalText: contentSignals.isNonTransactionalText,
   });
 
   if (aiResult.data?.unverified_claims) {
@@ -293,6 +307,7 @@ export async function runTextCheckPipeline(params: {
     extractedUrls,
     impersonatedBrand:
       urlAnalyses.find((u) => u.impersonatedBrand)?.impersonatedBrand ?? null,
+    isNonTransactionalText: contentSignals.isNonTransactionalText,
     aiAdvice: aiResult.data,
   });
 
@@ -309,6 +324,7 @@ export async function runTextCheckPipeline(params: {
     cleanLookupCount: threatIntelResults.filter(
       (r) => r.status === 'checked_clean'
     ).length,
+    isNonTransactionalText: contentSignals.isNonTransactionalText,
   });
 
   return {

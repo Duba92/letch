@@ -125,7 +125,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       detectedLabel: 'Detected',
       subTypes: {
         website_url: 'Website URL',
-        sms: 'Suspicious message',
+        sms: 'Text / short message',
         whatsapp: 'WhatsApp message',
         telegram: 'Telegram message',
         email: 'Email message',
@@ -136,7 +136,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
         investment_offer: 'Investment offer',
         online_business: 'Online business opportunity',
         payment_request: 'Payment request',
-        other_opportunity: 'Other content',
+        other_opportunity: 'General message or text',
       },
     },
     results: {
@@ -307,7 +307,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
       detectedLabel: 'Gosa argame',
       subTypes: {
         website_url: 'Linkii weebsaayitii',
-        sms: 'Ergaa shakkisiisaa',
+        sms: 'Ergaa gabaabaa',
         whatsapp: 'Ergaa WhatsApp',
         telegram: 'Ergaa Telegram',
         email: 'Imeelii',
@@ -318,7 +318,7 @@ export const TRANSLATIONS: Record<Language, TranslationStrings> = {
         investment_offer: 'Affeerraa invastimantii',
         online_business: 'Carraa daldalaa',
         payment_request: 'Gaaffii kaffaltii',
-        other_opportunity: 'Qabiyyee biraa',
+        other_opportunity: 'Barreeffama waliigalaa',
       },
     },
     results: {

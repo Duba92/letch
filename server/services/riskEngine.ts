@@ -20,6 +20,7 @@ export interface RiskEngineInput {
   aiSignals: string[];
   aiAvailable: boolean;
   aiErrorReason?: string;
+  isNonTransactionalText?: boolean;
 }
 
 export interface RiskEngineDecision {
@@ -47,6 +48,7 @@ export function evaluateRisk(input: RiskEngineInput): RiskEngineDecision {
     aiSignals,
     aiAvailable,
     aiErrorReason,
+    isNonTransactionalText = false,
   } = input;
 
   const verified_evidence: string[] = [];
@@ -220,13 +222,23 @@ export function evaluateRisk(input: RiskEngineInput): RiskEngineDecision {
 
   // Always remind about what cannot be verified automatically
   if (mode === 'text') {
-    unverified_information.push(
-      t(
-        language,
-        'LetCheck does not verify business registration records, government licenses, or whether the sender truly belongs to the named organization.',
-        'LetCheck galmee daldalaa, hayyama mootummaa, ykn ergaan sun dhugumaan dhaabbata maqaan isaa dhahame irraa ta’uu isaa hin mirkaneessu.'
-      )
-    );
+    if (isNonTransactionalText && validUrls.length === 0) {
+      unverified_information.push(
+        t(
+          language,
+          'General text contains no web links, payment instructions, or organizational claims to verify.',
+          'Barreeffamni waliigalaa kun linkii weebii, ajaja kaffaltii, ykn himannaa dhaabbataa mirkaneeffamu hin qabu.'
+        )
+      );
+    } else {
+      unverified_information.push(
+        t(
+          language,
+          'LetCheck does not verify business registration records, government licenses, or whether the sender truly belongs to the named organization.',
+          'LetCheck galmee daldalaa, hayyama mootummaa, ykn ergaan sun dhugumaan dhaabbata maqaan isaa dhahame irraa ta’uu isaa hin mirkaneessu.'
+        )
+      );
+    }
   }
   if (validUrls.length > 0) {
     unverified_information.push(
@@ -300,7 +312,10 @@ export function evaluateRisk(input: RiskEngineInput): RiskEngineDecision {
     }
   } else {
     // mode === 'text'
-    if (rawTextLength < 15 || !aiAvailable) {
+    if (isNonTransactionalText && validUrls.length === 0 && aiSignals.length === 0) {
+      status = 'NO KNOWN THREAT';
+      risk_level = 'LOW';
+    } else if (rawTextLength < 15 || !aiAvailable) {
       status = 'UNKNOWN';
       risk_level = 'UNKNOWN';
       if (rawTextLength < 15) {

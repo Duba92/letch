@@ -18,6 +18,7 @@ export interface AdviceSynthesisInput {
   extractedUrls?: string[];
   impersonatedBrand?: string | null;
   affectedScenario?: 'clicked_link' | 'paid_money' | 'shared_credentials' | 'none';
+  isNonTransactionalText?: boolean;
   aiAdvice?: Partial<PracticalAdviceSections> & {
     recommended_actions?: string[];
     actions_if_already_affected?: string[];
@@ -38,6 +39,7 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
     extractedUrls = [],
     impersonatedBrand,
     affectedScenario,
+    isNonTransactionalText = false,
     aiAdvice,
   } = input;
 
@@ -77,55 +79,84 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
   const if_paid_money: string[] = [];
   const if_shared_credentials: string[] = [];
 
+  const isBenignEverydayText =
+    isNonTransactionalText &&
+    status === 'NO KNOWN THREAT' &&
+    !hasUrls &&
+    indicatorCodes.length === 0;
+
   // 1. What NOT to do
-  if (status === 'MALICIOUS' || status === 'SUSPICIOUS') {
+  if (isBenignEverydayText) {
     do_not_do.push(
       t(
         language,
-        'Do not click links, download attachments, or install apps requested in this message or page.',
-        'Linkiiwwan hin tuqin, faayila hin buusin, akkasumas appii ergaa kana keessatti gaafatame hin fe’in.'
+        'No urgent danger appears in this text, but do not send money, codes, or private details if a follow-up message later asks for them.',
+        'Barreeffama kana keessa balaan hatattamaa hin mul’atu; garuu ergaan itti aanu maallaqa, koodii, ykn odeeffannoo dhuunfaa yoo gaafate hin ergin.'
       )
     );
-  }
-  if (hasUpfrontFee || isJobOrScholarship || isPayment) {
-    do_not_do.push(
-      t(
-        language,
-        'Do not pay any registration, training, equipment, clearance, or activation fee upfront.',
-        'Kaffaltii galmee, leenjii, meeshaa, ykn mirkaneessaa kamiyyuu duraan hin kaffalin.'
-      )
-    );
-  }
-  if (hasCredentialRequest || status === 'MALICIOUS' || status === 'SUSPICIOUS') {
-    do_not_do.push(
-      t(
-        language,
-        'Never reply with or enter your passwords, PINs, OTP codes, national ID photos, or wallet recovery phrases.',
-        'Jecha icciitii, PIN, koodii OTP, suuraa waraqaa eenyummaa, ykn jecha deebii waletii matumaa hin ergin.'
-      )
-    );
-  }
-  if (isInvestmentOrBusiness || hasIrreversiblePay) {
-    do_not_do.push(
-      t(
-        language,
-        'Do not send cryptocurrency, gift cards, or irreversible wire transfers under deadline pressure.',
-        'Dhiibbaa ariifannaa jalatti kiriiptoo, kaardii kennaa ykn ergaa maallaqaa deebi’uu hin dandeenye hin ergin.'
-      )
-    );
-  }
-  if (do_not_do.length === 0) {
-    do_not_do.push(
-      t(
-        language,
-        'Do not treat a clean initial check as a guarantee of safety — never rush into payments or sharing personal documents.',
-        'Qorannoon jalqabaa rakkoon hin argamne jechuun guutummaatti amanamaa dha jechuu miti — kaffaltii ykn ragaa dhuunfaa kennuuf hin ariifatin.'
-      )
-    );
+  } else {
+    if (status === 'MALICIOUS' || status === 'SUSPICIOUS') {
+      do_not_do.push(
+        t(
+          language,
+          'Do not click links, download attachments, or install apps requested in this message or page.',
+          'Linkiiwwan hin tuqin, faayila hin buusin, akkasumas appii ergaa kana keessatti gaafatame hin fe’in.'
+        )
+      );
+    }
+    if (hasUpfrontFee || isJobOrScholarship || isPayment) {
+      do_not_do.push(
+        t(
+          language,
+          'Do not pay any registration, training, equipment, clearance, or activation fee upfront.',
+          'Kaffaltii galmee, leenjii, meeshaa, ykn mirkaneessaa kamiyyuu duraan hin kaffalin.'
+        )
+      );
+    }
+    if (hasCredentialRequest || status === 'MALICIOUS' || status === 'SUSPICIOUS') {
+      do_not_do.push(
+        t(
+          language,
+          'Never reply with or enter your passwords, PINs, OTP codes, national ID photos, or wallet recovery phrases.',
+          'Jecha icciitii, PIN, koodii OTP, suuraa waraqaa eenyummaa, ykn jecha deebii waletii matumaa hin ergin.'
+        )
+      );
+    }
+    if (isInvestmentOrBusiness || hasIrreversiblePay) {
+      do_not_do.push(
+        t(
+          language,
+          'Do not send cryptocurrency, gift cards, or irreversible wire transfers under deadline pressure.',
+          'Dhiibbaa ariifannaa jalatti kiriiptoo, kaardii kennaa ykn ergaa maallaqaa deebi’uu hin dandeenye hin ergin.'
+        )
+      );
+    }
+    if (do_not_do.length === 0) {
+      do_not_do.push(
+        t(
+          language,
+          'Do not treat a clean initial check as a guarantee of safety — never rush into payments or sharing personal documents.',
+          'Qorannoon jalqabaa rakkoon hin argamne jechuun guutummaatti amanamaa dha jechuu miti — kaffaltii ykn ragaa dhuunfaa kennuuf hin ariifatin.'
+        )
+      );
+    }
   }
 
   // 2. What TO do
-  if (isJobOrScholarship) {
+  if (isBenignEverydayText) {
+    do_this.push(
+      t(
+        language,
+        'Treat this as ordinary everyday text, advice, or a blessing — no scam action is required.',
+        'Kana akka barreeffama idilee, gorsaa, ykn eebbaatti fudhadhu — tarkaanfiin balaa barbaachisu hin jiru.'
+      ),
+      t(
+        language,
+        'If an unknown person sent it and later switches to offering easy money, jobs, or links, pause and check the new message here.',
+        'Yoo namni hin beekamne ergee boodarra garuu maallaqa salphaa, hojii, ykn linkii sitti erge, ergaa haaraa sana asitti sakatta’i.'
+      )
+    );
+  } else if (isJobOrScholarship) {
     do_this.push(
       t(
         language,
@@ -175,7 +206,20 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
   }
 
   // 3. How to independently verify
-  if (isJobOrScholarship) {
+  if (isBenignEverydayText) {
+    how_to_verify.push(
+      t(
+        language,
+        'There is no website link, phone number, or payment claim in this text to verify separately.',
+        'Barreeffama kana keessa linkiin weebii, lakkoofsi bilbilaa, ykn gaaffiin kaffaltii addatti mirkanaa’u hin jiru.'
+      ),
+      t(
+        language,
+        'If this message came from someone claiming to be a friend or relative, confirm it is really them if they ever start asking for favors or money.',
+        'Yoo ergaan kun nama fira ykn michuu ofiin jedhu irraa dhufe, yoo boodarra gargaarsa maallaqaa gaafatan dhugumaan isaan ta’uu mirkaneeffadhu.'
+      )
+    );
+  } else if (isJobOrScholarship) {
     how_to_verify.push(
       t(
         language,
@@ -217,7 +261,15 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
   }
 
   // 4. Result-aware recovery: If already clicked the link / interacted
-  if (status === 'NO KNOWN THREAT') {
+  if (isBenignEverydayText) {
+    if_clicked_link.push(
+      t(
+        language,
+        'There is no web link in this text. If the sender later shares a link in a follow-up message, paste it into LetCheck before opening it.',
+        'Barreeffama kana keessa linkiin weebii hin jiru. Yoo ergaan itti aanu linkii erge, osoo hin banin dura LetCheck keessatti sakatta’i.'
+      )
+    );
+  } else if (status === 'NO KNOWN THREAT') {
     if_clicked_link.push(
       t(
         language,
@@ -346,6 +398,14 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
         'Suuraa beeksisa hojii, bilbila qacaraa, fi ragaa kaffaltii olkaa’iitii poolisii saayibariitti gabaasi.'
       )
     );
+  } else if (isBenignEverydayText) {
+    if_paid_money.push(
+      t(
+        language,
+        'No payment request appears in this text. If you sent money after a follow-up conversation and now feel unsure, contact your bank or mobile-money provider right away.',
+        'Barreeffama kana keessa gaaffiin kaffaltii hin jiru. Yoo ergaa biraa booda maallaqa ergitee shakkite, hatattamaan baankii ykn tajaajila maallaqa mobaayilaa keetti bilbili.'
+      )
+    );
   } else if (status === 'NO KNOWN THREAT') {
     if_paid_money.push(
       t(
@@ -396,6 +456,14 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
         language,
         'If you uploaded government ID photos for "KYC verification", monitor your email, phone SIM, and financial accounts for unauthorized activity.',
         'Yoo suuraa waraqaa eenyummaa ergiteetta ta’e imeelii, SIM bilbilaa, fi herrega maallaqaa kee sochii hin eegamneef hordofi.'
+      )
+    );
+  } else if (isBenignEverydayText) {
+    if_shared_credentials.push(
+      t(
+        language,
+        'No password, PIN, or OTP request appears in this text. If you shared sensitive details in a separate message, change that password and enable two-factor authentication (2FA).',
+        'Barreeffama kana keessa gaaffiin jecha icciitii, PIN, ykn OTP hin jiru. Yoo ergaa biraa keessatti odeeffannoo dhuunfaa qoodde, jecha icciitii jijjiiriitii 2FA bani.'
       )
     );
   } else if (status === 'NO KNOWN THREAT' && !hasCredentialRequest && !hasPiiRequest) {

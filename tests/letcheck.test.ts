@@ -732,5 +732,44 @@ test('19. PhishStats ignores query-string host false positives and contentSignal
   assert.equal(customsScam.risk_level, 'HIGH');
 });
 
+test('20. General advice, blessings, and greetings (English and Afaan Oromo) return NO KNOWN THREAT without false suspicious/UNKNOWN labels', async () => {
+  const samples = [
+    { text: 'May God bless you and protect your family with peace.', lang: 'en' as const },
+    { text: 'God bless you!', lang: 'en' as const },
+    { text: 'Always save part of your income and never rush big decisions.', lang: 'en' as const },
+    { text: 'Waaqayyo si haa eebbisu, nagaa siif haa kennu.', lang: 'om' as const },
+  ];
 
+  for (const sample of samples) {
+    const classified = classifySubmission(sample.text);
+    assert.equal(classified.subType, 'other_opportunity');
 
+    const report = await runAutoCheckPipeline(sample.text, sample.lang, {
+      interpretWithAi: unavailableAi,
+    });
+    assert.equal(report.status, 'NO KNOWN THREAT');
+    assert.equal(report.risk_level, 'LOW');
+    assert.equal(report.metadata.input_type, 'other_opportunity');
+    assert.ok(
+      !report.unverified_information.some((u) =>
+        u.toLowerCase().includes('business registration')
+      )
+    );
+    assert.ok(
+      !report.advice_details.how_to_verify.some((h) =>
+        h.toLowerCase().includes('spelling of the web domain')
+      )
+    );
+  }
+
+  // Ensure short vague commercial/earning pitches and urgent OTP messages still behave strictly as expected
+  const earnOnline = await runAutoCheckPipeline('Earn online.', 'en', {
+    interpretWithAi: unavailableAi,
+  });
+  assert.notEqual(earnOnline.status, 'NO KNOWN THREAT');
+
+  const otpAlert = classifySubmission(
+    'Urgent bank alert: reply with your 6-digit OTP code immediately'
+  );
+  assert.equal(otpAlert.labelKey, 'message');
+});
