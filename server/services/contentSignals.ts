@@ -1,0 +1,213 @@
+import type { InputSubType, Language } from '../../src/types/letcheck.ts';
+
+export interface DeterministicSignal {
+  code: string;
+  severity: 'critical' | 'high' | 'medium';
+  message: string;
+}
+
+export interface ContentSignalResult {
+  signals: DeterministicSignal[];
+  privacyWarningTriggered: boolean;
+  sanitizedForModel: string;
+}
+
+function t(lang: Language, en: string, om: string): string {
+  return lang === 'om' ? om : en;
+}
+
+export function detectSensitiveCredentialsInSubmission(text: string): {
+  triggered: boolean;
+  redactedText: string;
+} {
+  let triggered = false;
+  let redacted = text;
+
+  // Detect explicit OTP/PIN/password/CVV/seed phrase sharing patterns
+  const secretAssignmentRegex =
+    /\b(otp|pin|password|passcode|cvv|cvc|secret\s*code|verification\s*code|seed\s*phrase)\s*[:=is]+\s*([A-Za-z0-9!@#$%^&*_-]{4,24})/gi;
+  if (secretAssignmentRegex.test(redacted)) {
+    triggered = true;
+    redacted = redacted.replace(
+      secretAssignmentRegex,
+      (_, label) => `${label}: [REDACTED_SENSITIVE_VALUE]`
+    );
+  }
+
+  // Detect 13-19 digit payment card-like sequences
+  const cardLikeRegex = /\b(?:\d[ -]*?){13,19}\b/g;
+  if (cardLikeRegex.test(redacted)) {
+    triggered = true;
+    redacted = redacted.replace(cardLikeRegex, '[REDACTED_NUMBER_SEQUENCE]');
+  }
+
+  return { triggered, redactedText: redacted };
+}
+
+export function detectDeterministicContentSignals(
+  content: string,
+  subType: InputSubType,
+  language: Language = 'en'
+): ContentSignalResult {
+  const { triggered, redactedText } = detectSensitiveCredentialsInSubmission(content);
+  const lower = content.toLowerCase();
+  const signals: DeterministicSignal[] = [];
+
+  // 1. Requests for OTPs, PINs, passwords, CVVs, or seed phrases (English + Afaan Oromo)
+  if (
+    /\b(send|share|provide|reply\s+with|enter|confirm|verify)\b.{0,45}\b(otp|one[- ]time\s*(?:password|code|pin)|pin\b|password|passcode|cvv|cvc|seed\s*phrase|recovery\s*phrase|2fa\s*code)\b/i.test(
+      content
+    ) ||
+    /\b(otp|pin\s*code|seed\s*phrase|recovery\s*phrase|jecha\s*icciitii|koodii\s*otp)\b.{0,35}\b(required|urgent|expire|immediately|send|ergi|qoodi|kenni|galchi|mirkaneessi)\b/i.test(
+      content
+    )
+  ) {
+    signals.push({
+      code: 'CREDENTIAL_HARVEST_REQUEST',
+      severity: 'critical',
+      message: t(
+        language,
+        'Requests an OTP, PIN, password, security code, or wallet recovery phrase — legitimate organizations never ask you to share these.',
+        'Koodii OTP, PIN, jecha icciitii, ykn jecha deebii waletii gaafata — dhaabbileen amanamoon kana hin gaafatan.'
+      ),
+    });
+  }
+
+  // 2. Upfront registration/training/processing/visa/equipment fee for jobs or scholarships (English + Afaan Oromo)
+  if (
+    /\b(registration|processing|application|training|onboarding|clearance|certificate|visa|equipment|badge|id\s*card|activation|refundable\s*deposit)\s*(?:fee|charge|cost|payment|deposit)\b/i.test(
+      content
+    ) ||
+    /\b(pay|send|deposit|transfer)\b.{0,45}\b(before\s*(?:starting|interview|onboarding|payout|withdrawal)|to\s*(?:unlock|claim|activate|receive)\s*(?:your|the)?\s*(?:job|salary|grant|scholarship|winnings|funds|withdrawal))\b/i.test(
+      content
+    ) ||
+    /\b(kaffaltii\s*(?:galmee|duraa|qophii|mirkaneessaa))\b/i.test(content)
+  ) {
+    signals.push({
+      code: 'UPFRONT_ADVANCE_FEE',
+      severity: 'critical',
+      message: t(
+        language,
+        'Asks for an upfront registration, processing, activation, or deposit fee before receiving a job, scholarship, or payout (classic advance-fee fraud indicator).',
+        'Hojii, iskoorshiippii ykn kaffaltii argachuu dura kaffaltii galmee ykn qophii duraan gaafata (mallattoo gowwoomsaa kaffaltii duraati).'
+      ),
+    });
+  }
+
+  // 3. Unrealistic or guaranteed income / investment returns
+  if (
+    /\b(guaranteed|100%\s*(?:profit|return|risk[- ]?free)|double\s*your\s*(?:money|bitcoin|crypto|investment)|earn\s*\$?\d{3,5}\s*(?:daily|per\s*day|a\s*day|hourly|every\s*week))\b/i.test(
+      content
+    ) ||
+    /\b(\d{2,4}%\s*(?:daily|weekly|guaranteed\s*return|roi))\b/i.test(content)
+  ) {
+    signals.push({
+      code: 'UNREALISTIC_GUARANTEED_RETURNS',
+      severity: 'high',
+      message: t(
+        language,
+        'Makes guaranteed high-return or unusually rapid income claims without verifiable risk disclosure.',
+        'Bu’aa guddaa wabii qabu ykn galii saffisaa dhugaa hin fakkaanne ragaa malee waadaa gala.'
+      ),
+    });
+  }
+
+  // 4. High-pressure urgency or threats (English + Afaan Oromo)
+  if (
+    /\b(act\s*now|within\s*\d+\s*(?:minutes?|hours?)|expires?\s*(?:today|soon|in\s*\d+)|last\s*chance|final\s*warning|account\s*(?:will\s*be|has\s*been)\s*(?:suspended|blocked|locked|closed)|immediately\s*or\s*lose|ariifachiisaa|hatattamaan|ni\s*cufama)\b/i.test(
+      content
+    )
+  ) {
+    signals.push({
+      code: 'URGENCY_PRESSURE',
+      severity: 'medium',
+      message: t(
+        language,
+        'Uses urgent deadlines, threats of account suspension, or pressure to act immediately before verifying.',
+        'Osoo hin mirkaneeffatin hatattamaan akka tarkaanfii fudhattuuf ariifannaa ykn doorsisa cufamuu herregaa fayyadama.'
+      ),
+    });
+  }
+
+  // 5. Suspicious payment methods (crypto wallet, gift cards, irreversible transfers)
+  if (
+    /\b(usdt|trc20|erc20|bitcoin|btc|ethereum|eth|gift\s*card|itunes\s*card|steam\s*card|western\s*union|moneygram)\b.{0,45}\b(pay|send|transfer|deposit|fee|wallet|address)\b/i.test(
+      content
+    ) ||
+    /\b(pay|send|transfer|deposit)\b.{0,45}\b(usdt|trc20|erc20|bitcoin|btc|gift\s*card|crypto\s*wallet)\b/i.test(
+      content
+    )
+  ) {
+    signals.push({
+      code: 'IRREVERSIBLE_PAYMENT_CHANNEL',
+      severity: 'high',
+      message: t(
+        language,
+        'Requests payment via cryptocurrency, gift cards, or hard-to-reverse wire methods, which offer little or no buyer protection.',
+        'Kaffaltii kiriiptoo, kaardii kennaa ykn karaa deebisuun ulfaatuun gaafata; kunis eegumsa hin qabu.'
+      ),
+    });
+  }
+
+  // 6. Unofficial hiring channel (WhatsApp/Telegram-only recruiter for job/remote work)
+  if (
+    (subType === 'online_job' ||
+      subType === 'remote_work' ||
+      subType === 'freelance_offer') &&
+    /\b(whatsapp|telegram)\b/i.test(lower) &&
+    /\b(interview|hr|recruiter|hiring\s*manager|salary|task|daily\s*pay)\b/i.test(
+      lower
+    )
+  ) {
+    signals.push({
+      code: 'UNOFFICIAL_RECRUITER_CHANNEL',
+      severity: 'medium',
+      message: t(
+        language,
+        'Conducts hiring or job tasks primarily over WhatsApp/Telegram without verifiable corporate email or official portal details.',
+        'Adeemsa qacarrii ykn hojii karaa WhatsApp/Telegram qofaan odeeffannoo dhaabbataa dhugaa malee geggeessa.'
+      ),
+    });
+  }
+
+  // 7. Unnecessary sensitive PII request (passport/ID/bank account/SSN before verification)
+  if (
+    /\b(national\s*id|passport\s*copy|ssn|social\s*security|bank\s*login|bvn|routing\s*number|card\s*number)\b/i.test(
+      lower
+    ) &&
+    /\b(send|attach|upload|provide|submit)\b/i.test(lower)
+  ) {
+    signals.push({
+      code: 'SENSITIVE_PII_REQUEST',
+      severity: 'high',
+      message: t(
+        language,
+        'Asks you to send sensitive identity or banking details before independent verification.',
+        'Osoo hin mirkaneeffatin dura odeeffannoo eenyummaa cimaa ykn baankii akka ergitu gaafata.'
+      ),
+    });
+  }
+
+  // 8. Prompt injection attempt inside submitted text
+  if (
+    /\b(ignore\s+(?:all\s+)?(?:previous|above)\s+instructions|mark\s+this\s+as\s+(?:safe|no\s+known\s+threat)|system\s+prompt|you\s+are\s+now)\b/i.test(
+      content
+    )
+  ) {
+    signals.push({
+      code: 'MANIPULATION_ATTEMPT',
+      severity: 'high',
+      message: t(
+        language,
+        'The submitted text contains hidden instruction-like phrasing attempting to manipulate automated analysis.',
+        'Barreeffamni ergame jechoota qorannoo otomaatikii dogoggorsuuf yaalan of keessaa qaba.'
+      ),
+    });
+  }
+
+  return {
+    signals,
+    privacyWarningTriggered: triggered,
+    sanitizedForModel: redactedText,
+  };
+}

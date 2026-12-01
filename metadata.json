@@ -1,0 +1,6 @@
+{
+  "name": "LetCheck — Check Before You Trust",
+  "description": "AI-powered online scam detection and practical safety advice for checking suspicious links, messages, jobs, investments, and payment requests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
