@@ -14,7 +14,27 @@ Available in **English** and **Afaan Oromoo**, LetCheck pairs **zero-crawl URL &
 | May hallucinate domain ownership or safety | Shows raw blocklist match with no action plan | **Deterministic Risk Engine** separates observed facts, heuristics, & what could *not* be verified |
 | Often gives generic "be careful" replies | Cryptic hashes or scores for security experts | **Plain-Language & Context-Gated Recovery Steps** (*"I clicked"*, *"I paid"*, *"I shared OTP/PIN"*) |
 | Fails silently or guesses when unsure | May treat DNS or timeouts as clean | **Honest Uncertainty (`UNKNOWN`)** when feeds fail or details are too brief—never fakes safe |
-| English-only | English-only | **Full Bilingual UX & Explanations**: English & Afaan Oromoo |
+| English-only | English-only | **Full Bilingual UX & Explanations**: English (`EN`) & Afaan Oromoo (`Or`) |
+
+---
+
+## Application Pages
+
+LetCheck is organized into two focused views accessible from the persistent header bar, both supporting instant switching between **English (`EN`)** and **Afaan Oromoo (`Or`)**:
+
+1. **Checker Page (`src/App.tsx`, `CheckerForm.tsx`, `ResultsView.tsx`)** — *Default Home View*
+   - **Universal Input Workbench**: Paste any website link, SMS/WhatsApp/Telegram/email message, remote job pitch, crypto/investment offer, or payment request into one field, with a **Clear** button, one-click **See example** scenarios, and an automatic client-side alert if sensitive values (OTP, PIN, password, card digits) are detected before submitting.
+   - **Evidence-Based Results View**: Displays the verdict banner (`MALICIOUS`, `SUSPICIOUS`, `NO KNOWN THREAT`, or `UNKNOWN`), **Sources Checked** attribution strip, separated **Verified Findings / Suspicious Indicators / Unverified Claims**, plain-language **Risk Rationale**, **What To Do Next** cards, interactive **Already clicked, paid, or shared information?** recovery tabs (`POST /api/generate-advice`), expandable **Technical Details** (analyzed URLs & PSL domain fields), and one-click **Copy Report**.
+
+   ![LetCheck Checker Page](./docs/screenshots/checker-page.png)
+
+2. **Be Know Page (`src/components/BeKnowPage.tsx`)** — *Safety Education & Transparency Guide*
+   - Opened from the header **Be Know** button (with **Back to Checker** navigation and synchronized `EN` / `Or` toggle).
+   - **How It Works (`#how-it-works`)**: Step-by-step overview of how LetCheck parses links, runs multi-source checks, and evaluates scam patterns.
+   - **Risk Levels (`#risk-levels`)**: Plain-language guide explaining `MALICIOUS`, `SUSPICIOUS`, `NO KNOWN THREAT` (not a safety guarantee), and `UNKNOWN`.
+   - **Privacy & Security (`#privacy`)**: Explains zero-crawl link inspection, automatic secret redaction, and no user account/tracking footprint.
+
+   ![LetCheck Be Know Page](./docs/screenshots/be-know-page.png)
 
 ---
 
@@ -44,6 +64,10 @@ Available in **English** and **Afaan Oromoo**, LetCheck pairs **zero-crawl URL &
 ├── README.md                          # Judge, security & deployment documentation
 ├── walkthrough.md                     # Security audit summary, dependency audit & PoC verification
 ├── vercel.json                        # Vercel Hobby rewrites, static asset caching & edge CSP headers
+├── docs/
+│   └── screenshots/
+│       ├── checker-page.png           # Live screenshot of Checker home page
+│       └── be-know-page.png           # Live screenshot of Be Know guide page
 ├── api/
 │   └── index.ts                       # Vercel Serverless Function entrypoint (exports Express app)
 ├── server.ts                          # Local dev (Vite middleware) & standalone Node HTTP runner
