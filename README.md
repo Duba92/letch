@@ -129,7 +129,7 @@ Verified against [`package.json`](./package.json) and repository source files:
 **Security and Threat Intelligence**
 - OpenPhish *(live community phishing feed)*
 - PhishStats *(threat lookup API)*
-- URLhaus 
+- URLhaus to identify URLs reported for distributing malware and warn users about potentially dangerous links
 - Google Public DNS *(DNS-over-HTTPS resolution checks)*
 - `tldts` / Mozilla Public Suffix List *(structural domain parsing and SSRF protections)*
 
