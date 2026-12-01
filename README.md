@@ -129,10 +129,9 @@ Verified against [`package.json`](./package.json) and repository source files:
 **Security and Threat Intelligence**
 - OpenPhish *(live community phishing feed)*
 - PhishStats *(threat lookup API)*
-- URLhaus *(optional; requires `URLHAUS_AUTH_KEY`)*
+- URLhaus 
 - Google Public DNS *(DNS-over-HTTPS resolution checks)*
 - `tldts` / Mozilla Public Suffix List *(structural domain parsing and SSRF protections)*
-- Google Safe Browsing *(optional; active only if `GOOGLE_SAFE_BROWSING_API_KEY` is configured)*
 
 **Infrastructure and Testing**
 - Vercel *(configured via [`vercel.json`](./vercel.json) and [`api/index.ts`](./api/index.ts))*
