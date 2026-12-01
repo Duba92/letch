@@ -33,6 +33,7 @@ export default function App() {
 
   const handleNewCheck = () => {
     setActivePage('checker');
+    setInputValue('');
     setReport(null);
     setErrorMessage(null);
     topAnchorRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -171,6 +172,7 @@ export default function App() {
               >
                 {report ? (
                   <ResultsView
+                    key={report.metadata.checked_at}
                     report={report}
                     t={t}
                     language={language}

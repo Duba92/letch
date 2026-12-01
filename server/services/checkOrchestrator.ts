@@ -164,6 +164,8 @@ export async function runUrlCheckPipeline(
     language,
     hasUrls: true,
     indicatorCodes,
+    extractedUrls: urlAnalysis.normalizedUrl ? [urlAnalysis.normalizedUrl] : [],
+    impersonatedBrand: urlAnalysis.impersonatedBrand,
     aiAdvice: aiResult.data,
   });
 
@@ -288,6 +290,9 @@ export async function runTextCheckPipeline(params: {
     language,
     hasUrls: extractedUrls.length > 0,
     indicatorCodes,
+    extractedUrls,
+    impersonatedBrand:
+      urlAnalyses.find((u) => u.impersonatedBrand)?.impersonatedBrand ?? null,
     aiAdvice: aiResult.data,
   });
 

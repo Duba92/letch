@@ -15,6 +15,9 @@ export interface AdviceSynthesisInput {
   language: Language;
   hasUrls: boolean;
   indicatorCodes: string[];
+  extractedUrls?: string[];
+  impersonatedBrand?: string | null;
+  affectedScenario?: 'clicked_link' | 'paid_money' | 'shared_credentials' | 'none';
   aiAdvice?: Partial<PracticalAdviceSections> & {
     recommended_actions?: string[];
     actions_if_already_affected?: string[];
@@ -26,7 +29,17 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
   recommended_actions: string[];
   actions_if_already_affected: string[];
 } {
-  const { status, subType, language, hasUrls, indicatorCodes, aiAdvice } = input;
+  const {
+    status,
+    subType,
+    language,
+    hasUrls,
+    indicatorCodes,
+    extractedUrls = [],
+    impersonatedBrand,
+    affectedScenario,
+    aiAdvice,
+  } = input;
 
   const isJobOrScholarship =
     subType === 'online_job' ||
@@ -40,6 +53,22 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
   const hasCredentialRequest = indicatorCodes.includes('CREDENTIAL_HARVEST_REQUEST');
   const hasUpfrontFee = indicatorCodes.includes('UPFRONT_ADVANCE_FEE');
   const hasIrreversiblePay = indicatorCodes.includes('IRREVERSIBLE_PAYMENT_CHANNEL');
+  const hasPiiRequest = indicatorCodes.includes('SENSITIVE_PII_REQUEST');
+  const hasDangerousUrl =
+    indicatorCodes.includes('DANGEROUS_SCHEME') ||
+    indicatorCodes.includes('IP_ADDRESS_URL') ||
+    indicatorCodes.includes('PUNYCODE_OR_HOMOGRAPH') ||
+    indicatorCodes.includes('AT_CREDENTIAL_TRICK') ||
+    Boolean(impersonatedBrand);
+
+  let primaryHost: string | null = null;
+  if (extractedUrls.length > 0) {
+    try {
+      primaryHost = new URL(extractedUrls[0]).hostname;
+    } catch {
+      primaryHost = null;
+    }
+  }
 
   const do_not_do: string[] = [];
   const do_this: string[] = [];
@@ -187,65 +216,235 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
     );
   }
 
-  // 4. If already clicked the link
-  if_clicked_link.push(
-    t(
-      language,
-      'Close the page immediately without typing anything or allowing browser notifications/downloads.',
-      'Fuulicha hatattamaan cufi; waan tokkollee hin barreessin, beeksisa ykn buufata faayilaas hin hayyamin.'
-    ),
-    t(
-      language,
-      'If a file downloaded or an app was installed, delete it right away and run a trusted device security/antivirus scan.',
-      'Yoo faayilli bu’e ykn appiin fe’ame hatattamaan haqiitii sakatta’a nageenya meeshaa (antivirus) gaggeessi.'
-    ),
-    t(
-      language,
-      'Clear your browser cookies/site data for that domain if you interacted with the page.',
-      'Yoo fuulicha irratti cuqaaste kuusaa biraawuzarii (cookies) doomeenii sanaa qulqulleessi.'
-    )
-  );
+  // 4. Result-aware recovery: If already clicked the link / interacted
+  if (status === 'NO KNOWN THREAT') {
+    if_clicked_link.push(
+      t(
+        language,
+        primaryHost
+          ? `Checked databases did not flag "${primaryHost}", but confirm the address bar matches the real site spelling and uses HTTPS before signing in.`
+          : 'Completed checks found no listed threat, so confirm the address bar spelling and HTTPS lock before entering any personal details.',
+        primaryHost
+          ? `Kuusaan ragaa "${primaryHost}" irratti balaa hin galmeessine, garuu osoo hin seenin qubee teessoo fi HTTPS sirrii ta’uu mirkaneeffadhu.`
+          : 'Qorannoon xumurame balaa hin arganne; garuu odeeffannoo galchuu dura qubee teessoo fi HTTPS mirkaneeffadhu.'
+      ),
+      t(
+        language,
+        'If the page unexpectedly prompted for a download, browser notification permission, or an urgent login, close the tab and clear site data.',
+        'Yoo fuulli sun osoo hin eegin buufata faayilaa, hayyama beeksisaa, ykn seensa ariifachiisaa gaafate fuulicha cufi.'
+      )
+    );
+  } else if (status === 'MALICIOUS' || hasDangerousUrl) {
+    if_clicked_link.push(
+      t(
+        language,
+        impersonatedBrand
+          ? `Close the page immediately—it appears to imitate ${impersonatedBrand}. Do not type passwords or card details on that domain.`
+          : primaryHost
+            ? `Close "${primaryHost}" immediately and do not allow browser notifications, downloads, or pop-ups.`
+            : 'Close the page immediately without typing anything or allowing browser notifications or downloads.',
+        impersonatedBrand
+          ? `Fuulicha hatattamaan cufi—${impersonatedBrand} fakkeessuu danda’a. Jecha icciitii ykn kaardii irratti hin barreessin.`
+          : 'Fuulicha hatattamaan cufi; waan tokkollee hin barreessin, beeksisa ykn buufata faayilaas hin hayyamin.'
+      ),
+      t(
+        language,
+        'Delete any file or app downloaded from that page right away, disconnect briefly if needed, and run a full device antivirus/security scan.',
+        'Faayila ykn appii fuula sana irraa bu’e kamiyyuu hatattamaan haqiitii sakatta’a nageenya meeshaa (antivirus) gaggeessi.'
+      ),
+      t(
+        language,
+        impersonatedBrand
+          ? `Clear browser cookies/site data for that lookalike site and reset your real ${impersonatedBrand} password if you interacted with a login form.`
+          : 'Clear your browser cookies and site permissions for that address, and change any password you entered there.',
+        'Kuusaa biraawuzarii (cookies) fi hayyama fuula sanaa haqi; yoo jecha icciitii galchiteetta ta’e hatattamaan jijjiiri.'
+      )
+    );
+  } else if (isInvestmentOrBusiness) {
+    if_clicked_link.push(
+      t(
+        language,
+        'Close the investment or trading portal and disconnect any crypto wallet or browser extension you connected to it.',
+        'Fuula invastimantii ykn daldalaa cufi; yoo waletii kiriiptoo walitti hidheera ta’e hatattamaan addaan kuti.'
+      ),
+      t(
+        language,
+        'Revoke any token approvals from your wallet security settings and do not install remote-support apps (like AnyDesk or TeamViewer) if asked.',
+        'Hayyama tookenii waletii kee keessaa haqi; appii to’annoo fagoo (akka AnyDesk) akka fe’tu yoo gaafatamte hin fe’in.'
+      )
+    );
+  } else if (isJobOrScholarship) {
+    if_clicked_link.push(
+      t(
+        language,
+        hasUrls
+          ? 'Close the job/application form immediately before uploading your ID, resume, or payment details, and clear site data.'
+          : 'If you tapped a recruiter chat link (such as WhatsApp or Telegram), stop replying and block the contact.',
+        hasUrls
+          ? 'Osoo waraqaa eenyummaa ykn kaffaltii hin galchin fuula iyyannoo hojii sana cufi; kuusaa biraawuzarii qulqulleessi.'
+          : 'Yoo linkii haasaa qacaraa (WhatsApp/Telegram) tuqxe deebii kennuu dhaabiitii nama sana cufi (block).'
+      ),
+      t(
+        language,
+        'If you installed any onboarding app or APK sent by the recruiter, uninstall it immediately and run a device security scan.',
+        'Yoo appii ykn APK qacaraan erge fe’teetta ta’e hatattamaan haqiitii sakatta’a nageenya meeshaa gaggeessi.'
+      )
+    );
+  } else {
+    if_clicked_link.push(
+      t(
+        language,
+        hasUrls
+          ? 'Close the unverified page immediately without logging in, installing files, or granting browser permissions.'
+          : 'Stop interacting with the message link or phone contact until you independently verify the sender.',
+        hasUrls
+          ? 'Osoo hin seenin, faayila hin buusin, ykn hayyama hin kennin fuula hin mirkanoofne sana hatattamaan cufi.'
+          : 'Hanga ergaa kana karaa sirriitiin mirkaneeffattutti linkii ykn lakkoofsa bilbilaa keessa jiru fayyadamuu dhaabi.'
+      ),
+      t(
+        language,
+        'Clear browser cookies/site data for the visited site and run a quick security scan if anything downloaded.',
+        'Kuusaa biraawuzarii (cookies) fuula daawwatameef qulqulleessi; yoo wanti bu’e jiraate sakatta’a nageenyaa gaggeessi.'
+      )
+    );
+  }
 
-  // 5. If already paid money
-  if_paid_money.push(
-    t(
-      language,
-      'Contact your bank, mobile-money provider, or card issuer immediately to report fraud and ask to block, freeze, or reverse the transaction.',
-      'Baankii kee, tajaajila maallaqa mobaayilaa, ykn dhaabbata kaardii hatattamaan bilbilii kaffalticha dhaabuu ykn deebisuuf gargaarsa gaafadhu.'
-    ),
-    t(
-      language,
-      'Save screenshots of all messages, receipts, account numbers, wallet addresses, and phone numbers, and file a report with local cybercrime or consumer authorities.',
-      'Suuraa ergaawwanii, ragaalee kaffaltii, lakkoofsa herregaa fi bilbilaa olkaa’iitii poolisii saayibarii ykn qaama dhimmi ilaallatutti gabaasi.'
-    ),
-    t(
-      language,
-      'Watch out for "recovery scammers" who claim they can get your money back for an extra fee.',
-      'Gowwoomsitoota "maallaqa kee siif deebisna" jedhanii kaffaltii dabalataa gaafatan irraa of eegi.'
-    )
-  );
+  // 5. Result-aware recovery: If already paid money
+  if (hasIrreversiblePay || isInvestmentOrBusiness) {
+    if_paid_money.push(
+      t(
+        language,
+        'Stop sending any additional "withdrawal", "tax", "gas", or "unlock" fees—fraudulent platforms invent extra fees after an initial deposit.',
+        'Kaffaltii dabalataa "baasuu", "gibira", ykn "banuu" jedhame kamiyyuu hin ergin—gowwoomsaan kaffaltii duraa booda kaffaltii biroo gaafata.'
+      ),
+      t(
+        language,
+        'If you funded the transfer via bank, card, or exchange, contact their fraud team immediately with the wallet address or transaction ID to attempt a freeze.',
+        'Yoo baankii, kaardii, ykn eksicheenjii irraa ergite garee gowwoomsaa isaaniitti hatattamaan teessoo waletii fi ragaa ergaa waliin bilbili.'
+      ),
+      t(
+        language,
+        'Save transaction hashes, wallet addresses, and chat screenshots to report to cybercrime authorities—and ignore "recovery agents" charging upfront fees.',
+        'Ragaa ergaa (hash), teessoo waletii fi suuraa haasaa olkaa’iitii qaama seeraatti gabaasi—namoota "kaffaltii xiqqaan siif deebisna" jedhan hin amanin.'
+      )
+    );
+  } else if (hasUpfrontFee || isJobOrScholarship) {
+    if_paid_money.push(
+      t(
+        language,
+        'Refuse any follow-up payment for "onboarding badges", "training", or "equipment"—real employers never charge applicants to work.',
+        'Kaffaltii itti aanu "leenjii", "meeshaa", ykn "mirkaneessaa" jedhamu didi—qacaraa dhugaan hojjettoota hin kaffalchiisu.'
+      ),
+      t(
+        language,
+        'Call your bank, mobile-money provider, or card issuer right away to report an employment scam and request a chargeback or transfer recall.',
+        'Gowwoomsaa hojii gabaasuu fi kaffaltii deebisiisuuf baankii kee, tajaajila maallaqa mobaayilaa, ykn dhaabbata kaardii hatattamaan bilbili.'
+      ),
+      t(
+        language,
+        'Keep screenshots of the job posting, recruiter contact, and payment receipt to file a police/cybercrime report and report the listing on the job platform.',
+        'Suuraa beeksisa hojii, bilbila qacaraa, fi ragaa kaffaltii olkaa’iitii poolisii saayibariitti gabaasi.'
+      )
+    );
+  } else if (status === 'NO KNOWN THREAT') {
+    if_paid_money.push(
+      t(
+        language,
+        'No external threat database flagged this item, but if the payment was unauthorized or you never received what you paid for, contact your bank or card issuer to dispute it.',
+        'Kuusaan ragaa balaa kana hin agarsiisne; garuu kaffaltichi hayyama kee malee ta’e ykn tajaajilli hin kennamne yoo ta’e baankii keetti mormii dhiyeessi.'
+      ),
+      t(
+        language,
+        'Keep your invoice/receipt and monitor your bank or mobile-money statement for any unexpected repeat charges.',
+        'Nagahee kaffaltii olkaa’iitii baankii ykn maallaqa mobaayilaa kee irratti kaffaltiin hin eegamne akka hin uumamne hordofi.'
+      )
+    );
+  } else {
+    if_paid_money.push(
+      t(
+        language,
+        'Contact your bank, mobile-money provider, or card issuer immediately to report fraud and ask to block, freeze, or reverse the transaction.',
+        'Baankii kee, tajaajila maallaqa mobaayilaa, ykn dhaabbata kaardii hatattamaan bilbilii kaffalticha dhaabuu ykn deebisuuf gargaarsa gaafadhu.'
+      ),
+      t(
+        language,
+        'If you entered card numbers on an unverified page, ask your bank to cancel and replace the card to prevent follow-up charges.',
+        'Yoo lakkoofsa kaardii fuula hin mirkanoofne irratti galchiteetta ta’e kaardicha cufuun kan haaraa akka siif kennan baankii gaafadhu.'
+      ),
+      t(
+        language,
+        'Save all messages, receipts, and recipient account details to file a report—and watch out for "recovery scammers" asking for extra fees.',
+        'Ergaawwan, ragaalee kaffaltii fi lakkoofsa herregaa olkaa’iitii gabaasi—gowwoomsitoota "maallaqa deebisna" jedhan irraa of eegi.'
+      )
+    );
+  }
 
-  // 6. If disclosed password, PIN, or OTP
-  if_shared_credentials.push(
-    t(
-      language,
-      'Reset the password immediately through the official app or website — and change it on any other account that used the same password.',
-      'Karaa appii ykn weebsaayitii sirriitiin jecha icciitii hatattamaan jijjiiri — herrega biraa jecha icciitii walfakkaatu fayyadamus jijjiiri.'
-    ),
-    t(
-      language,
-      'Log out / revoke all active sessions in your account security settings and enable two-factor authentication (2FA).',
-      'Kallattii seensa herregaa (active sessions) hunda keessaa baasiitii mirkaneessa sadarkaa lamaa (2FA) bani.'
-    ),
-    t(
-      language,
-      'If a bank PIN, card detail, or mobile-money OTP was shared, call your bank or mobile-money provider immediately to freeze the account or card.',
-      'Yoo PIN baankii, odeeffannoo kaardii, ykn OTP maallaqa mobaayilaa qoodde, herrega ykn kaardii cufuuf hatattamaan baankii keetti bilbili.'
-    )
-  );
+  // 6. Result-aware recovery: If disclosed password, PIN, OTP, or personal info
+  if (isInvestmentOrBusiness) {
+    if_shared_credentials.push(
+      t(
+        language,
+        'If you shared a wallet seed/recovery phrase or private key, move remaining funds to a brand-new wallet immediately—that wallet is permanently compromised.',
+        'Yoo jecha deebii waletii (seed phrase) ykn furtuu dhuunfaa qooddeetta ta’e maallaqa hafe gara waletii haaraatti hatattamaan dabarsi.'
+      ),
+      t(
+        language,
+        'Change your password and enable app-based two-factor authentication (2FA) on any crypto exchange and email account linked to that login.',
+        'Eksicheenjii kiriiptoo fi imeelii itti hidhame irratti jecha icciitii jijjiiriitii mirkaneessa sadarkaa lamaa (2FA) bani.'
+      ),
+      t(
+        language,
+        'If you uploaded government ID photos for "KYC verification", monitor your email, phone SIM, and financial accounts for unauthorized activity.',
+        'Yoo suuraa waraqaa eenyummaa ergiteetta ta’e imeelii, SIM bilbilaa, fi herrega maallaqaa kee sochii hin eegamneef hordofi.'
+      )
+    );
+  } else if (status === 'NO KNOWN THREAT' && !hasCredentialRequest && !hasPiiRequest) {
+    if_shared_credentials.push(
+      t(
+        language,
+        'No scam signals were detected, but if you typed a password on an unfamiliar site or reused an important password, change it via the official app or website as a precaution.',
+        'Mallattoon gowwoomsaa hin argamne; garuu of eeggannoof jecha icciitii weebsaayitii haaraa irratti galchite yoo jiraate karaa appii sirriitiin jijjiiri.'
+      ),
+      t(
+        language,
+        'Turn on two-factor authentication (2FA) and avoid reusing the same password across email, banking, and other accounts.',
+        'Mirkaneessa sadarkaa lamaa (2FA) baniitii jecha icciitii tokko herrega hedduuf hin fayyadamin.'
+      )
+    );
+  } else {
+    if_shared_credentials.push(
+      t(
+        language,
+        impersonatedBrand
+          ? `Reset your real ${impersonatedBrand} password immediately through the official app or website—and change it on any other account using the same password.`
+          : 'Reset the password immediately through the official app or website — and change it on any other account that used the same password.',
+        impersonatedBrand
+          ? `Karaa appii ykn weebsaayitii ${impersonatedBrand} sirriitiin jecha icciitii hatattamaan jijjiiri — herrega biraa jecha walfakkaatu qabus jijjiiri.`
+          : 'Karaa appii ykn weebsaayitii sirriitiin jecha icciitii hatattamaan jijjiiri — herrega biraa jecha icciitii walfakkaatu fayyadamus jijjiiri.'
+      ),
+      t(
+        language,
+        'Log out / revoke all active sessions in your account security settings and enable two-factor authentication (2FA).',
+        'Kallattii seensa herregaa (active sessions) hunda keessaa baasiitii mirkaneessa sadarkaa lamaa (2FA) bani.'
+      ),
+      t(
+        language,
+        hasPiiRequest || isJobOrScholarship
+          ? 'If you shared a bank PIN, OTP, card number, or national ID photo, call your bank or mobile-money provider immediately to freeze the account and watch for identity misuse.'
+          : 'If a bank PIN, card detail, or mobile-money OTP was shared, call your bank or mobile-money provider immediately to freeze the account or card.',
+        hasPiiRequest || isJobOrScholarship
+          ? 'Yoo PIN baankii, OTP, lakkoofsa kaardii, ykn waraqaa eenyummaa qoodde, herrega cufuuf hatattamaan baankii keetti bilbili.'
+          : 'Yoo PIN baankii, odeeffannoo kaardii, ykn OTP maallaqa mobaayilaa qoodde, herrega ykn kaardii cufuuf hatattamaan baankii keetti bilbili.'
+      )
+    );
+  }
 
   // Merge AI-tailored points gracefully (deduplicated, bounded)
-  const mergeUnique = (aiList: string[] | undefined, fallbackList: string[], limit = 4) => {
+  const mergeUnique = (
+    aiList: string[] | undefined,
+    fallbackList: string[],
+    limit = 4
+  ) => {
     const validAi = (aiList ?? [])
       .map((s) => s.trim())
       .filter((s) => s.length > 8);
@@ -265,9 +464,7 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
     do_not_do: mergeUnique(aiAdvice?.do_not_do, do_not_do, 4),
     do_this: mergeUnique(aiAdvice?.do_this, do_this, 4),
     how_to_verify: mergeUnique(aiAdvice?.how_to_verify, how_to_verify, 4),
-    if_clicked_link: hasUrls
-      ? mergeUnique(aiAdvice?.if_clicked_link, if_clicked_link, 3)
-      : mergeUnique(aiAdvice?.if_clicked_link, if_clicked_link.slice(0, 2), 3),
+    if_clicked_link: mergeUnique(aiAdvice?.if_clicked_link, if_clicked_link, 3),
     if_paid_money: mergeUnique(aiAdvice?.if_paid_money, if_paid_money, 3),
     if_shared_credentials: mergeUnique(
       aiAdvice?.if_shared_credentials,
@@ -278,17 +475,55 @@ export function buildPracticalAdvice(input: AdviceSynthesisInput): {
 
   const recommended_actions = mergeUnique(
     aiAdvice?.recommended_actions,
-    [...advice_details.do_not_do.slice(0, 2), ...advice_details.do_this.slice(0, 2), ...advice_details.how_to_verify.slice(0, 1)],
+    [
+      ...advice_details.do_not_do.slice(0, 2),
+      ...advice_details.do_this.slice(0, 2),
+      ...advice_details.how_to_verify.slice(0, 1),
+    ],
     5
   );
 
+  // Order actions_if_already_affected dynamically by scenario/risk context
+  const prioritizedRecovery =
+    affectedScenario === 'paid_money'
+      ? [
+          ...advice_details.if_paid_money.slice(0, 2),
+          advice_details.if_shared_credentials[0],
+          advice_details.if_clicked_link[0],
+        ]
+      : affectedScenario === 'shared_credentials'
+        ? [
+            ...advice_details.if_shared_credentials.slice(0, 2),
+            advice_details.if_paid_money[0],
+            advice_details.if_clicked_link[0],
+          ]
+        : affectedScenario === 'clicked_link'
+          ? [
+              ...advice_details.if_clicked_link.slice(0, 2),
+              advice_details.if_shared_credentials[0],
+              advice_details.if_paid_money[0],
+            ]
+          : hasIrreversiblePay || hasUpfrontFee || isPayment || isInvestmentOrBusiness
+            ? [
+                advice_details.if_paid_money[0],
+                advice_details.if_shared_credentials[0],
+                advice_details.if_clicked_link[0],
+              ]
+            : hasCredentialRequest
+              ? [
+                  advice_details.if_shared_credentials[0],
+                  advice_details.if_clicked_link[0],
+                  advice_details.if_paid_money[0],
+                ]
+              : [
+                  advice_details.if_clicked_link[0],
+                  advice_details.if_paid_money[0],
+                  advice_details.if_shared_credentials[0],
+                ];
+
   const actions_if_already_affected = mergeUnique(
     aiAdvice?.actions_if_already_affected,
-    [
-      advice_details.if_shared_credentials[0],
-      advice_details.if_paid_money[0],
-      advice_details.if_clicked_link[0],
-    ].filter(Boolean),
+    prioritizedRecovery.filter(Boolean),
     4
   );
 

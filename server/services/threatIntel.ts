@@ -108,17 +108,46 @@ export class OpenPhishProvider implements ThreatIntelProvider {
   }
 }
 
+const MULTI_TENANT_PLATFORMS = new Set([
+  'google.com',
+  'www.google.com',
+  'docs.google.com',
+  'drive.google.com',
+  'sites.google.com',
+  'github.com',
+  'gitlab.com',
+  'facebook.com',
+  'www.facebook.com',
+  'instagram.com',
+  'linkedin.com',
+  'youtube.com',
+  'www.youtube.com',
+  'wikipedia.org',
+  'en.wikipedia.org',
+  'dropbox.com',
+  'onedrive.live.com',
+  'bit.ly',
+  'tinyurl.com',
+  't.co',
+]);
+
 export class PhishStatsProvider implements ThreatIntelProvider {
   public readonly name = 'PhishStats Threat API';
+  private readonly fetchFn: typeof fetch;
+
+  constructor(fetchFn: typeof fetch = fetch) {
+    this.fetchFn = fetchFn;
+  }
 
   async checkUrl(
     normalizedUrl: string,
     hostname: string
   ): Promise<ThreatIntelCheckResult> {
     const checkedAt = new Date().toISOString();
+    const lowerHost = hostname.toLowerCase();
     try {
       const exactEndpoint = `https://api.phishstats.info/api/phishing?_where=${encodeURIComponent(`(url,eq,${normalizedUrl})`)}&_fields=url,title,score,ip&_size=3`;
-      const res = await fetch(exactEndpoint, {
+      const res = await this.fetchFn(exactEndpoint, {
         signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
       });
 
@@ -150,28 +179,42 @@ export class PhishStatsProvider implements ThreatIntelProvider {
         };
       }
 
-      // Also check domain host in recent PhishStats reports
-      const hostEndpoint = `https://api.phishstats.info/api/phishing?_where=${encodeURIComponent(`(url,like,~://${hostname}/~)`)}&_fields=url,score&_size=3`;
-      const hostRes = await fetch(hostEndpoint, {
-        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-      });
-      if (hostRes.ok) {
-        const hostRecords = (await hostRes.json()) as Array<{
-          url?: string;
-          score?: number;
-        }>;
-        const highScore = Array.isArray(hostRecords)
-          ? hostRecords.find((r) => (r.score ?? 0) >= 4)
-          : undefined;
-        if (highScore) {
-          return {
-            provider: this.name,
-            target: hostname,
-            status: 'threat_found',
-            threatTypes: ['PHISHING_HOST_REPORT'],
-            details: `Domain "${hostname}" has high-confidence phishing reports in PhishStats.`,
-            checkedAt,
-          };
+      // Check domain host in recent PhishStats reports only for non-multi-tenant hosts,
+      // and verify the reported URL's actual hostname (never matching query parameters).
+      if (!MULTI_TENANT_PLATFORMS.has(lowerHost)) {
+        const hostEndpoint = `https://api.phishstats.info/api/phishing?_where=${encodeURIComponent(`(url,like,~://${lowerHost}/~)`)}&_fields=url,score&_size=5`;
+        const hostRes = await this.fetchFn(hostEndpoint, {
+          signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
+        });
+        if (hostRes.ok) {
+          const hostRecords = (await hostRes.json()) as Array<{
+            url?: string;
+            score?: number;
+          }>;
+          const highScore = Array.isArray(hostRecords)
+            ? hostRecords.find((r) => {
+                if ((r.score ?? 0) < 4 || typeof r.url !== 'string') return false;
+                try {
+                  const reportedHost = new URL(r.url).hostname.toLowerCase();
+                  return (
+                    reportedHost === lowerHost ||
+                    reportedHost.endsWith(`.${lowerHost}`)
+                  );
+                } catch {
+                  return false;
+                }
+              })
+            : undefined;
+          if (highScore) {
+            return {
+              provider: this.name,
+              target: hostname,
+              status: 'threat_found',
+              threatTypes: ['PHISHING_HOST_REPORT'],
+              details: `Domain "${hostname}" has high-confidence phishing reports in PhishStats.`,
+              checkedAt,
+            };
+          }
         }
       }
 

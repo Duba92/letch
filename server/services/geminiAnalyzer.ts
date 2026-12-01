@@ -119,23 +119,23 @@ ${params.sanitizedInput}
 
 Return a JSON object explaining:
 - summary: 2-3 clear sentences explaining what was found, what could/could not be verified, and the practical takeaway in ${languageName}.
-- suspicious_indicators: concrete red flags found in the text or URL structure (empty array if none).
-- unverified_claims: claims, identities, or checks that could NOT be independently verified (e.g. company legitimacy, unregistered domains, unavailable threat lookups).
+- suspicious_indicators: ONLY concrete scam/phishing red flags actually present in the text or URL structure. Return an EMPTY array [] for normal or benign messages; NEVER put "missing context" or "unknown sender" here (those belong in unverified_claims).
+- unverified_claims: claims, identities, or checks that could NOT be independently verified (e.g. company legitimacy, unknown sender identity, unregistered domains, unavailable threat lookups).
 - do_not_do: specific things the user must NOT do in this situation.
 - do_this: specific things the user SHOULD do right now.
 - how_to_verify: concrete steps to independently verify this sender, employer, or offer.
-- if_clicked_link: exact steps if they already opened a link.
-- if_paid_money: exact steps if they already sent money.
-- if_shared_credentials: exact steps if they already disclosed a password, PIN, or OTP.`;
+- if_clicked_link: exact steps tailored to this specific submission (${params.subType}) if they already opened a link or contacted the sender.
+- if_paid_money: exact steps tailored to the payment method or offer type in this submission if they already sent money.
+- if_shared_credentials: exact steps tailored to the credentials or personal info requested in this submission if they already disclosed them.`;
 
   try {
-    const callModel = () =>
+    const callModel = (modelName: string, thinkingLevel: ThinkingLevel) =>
       ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+        model: modelName,
         contents: userPrompt,
         config: {
           systemInstruction,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          thinkingConfig: { thinkingLevel },
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
@@ -176,7 +176,7 @@ Return a JSON object explaining:
 
     let response;
     try {
-      response = await callModel();
+      response = await callModel('gemini-4-hydrogen', ThinkingLevel.LOW);
     } catch (firstErr) {
       const firstStatus =
         firstErr && typeof firstErr === 'object' && 'status' in firstErr
@@ -184,7 +184,13 @@ Return a JSON object explaining:
           : 0;
       if (firstStatus === 503 || firstStatus === 502) {
         await new Promise((resolve) => setTimeout(resolve, 600));
-        response = await callModel();
+        try {
+          response = await callModel('gemini-4-hydrogen', ThinkingLevel.LOW);
+        } catch {
+          response = await callModel('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+        }
+      } else if (firstStatus === 429) {
+        response = await callModel('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
       } else {
         throw firstErr;
       }
@@ -264,53 +270,80 @@ export async function generateTailoredAdviceWithGemini(params: {
     params.language === 'om' ? 'Afaan Oromo (Oromo language)' : 'English';
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Generate practical, non-generic cybersecurity safety advice in ${languageName} for a user facing this situation:
+    const callAdviceModel = (modelName: string, thinkingLevel: ThinkingLevel) =>
+      ai.models.generateContent({
+        model: modelName,
+        contents: `Generate practical, non-generic cybersecurity safety advice in ${languageName} for a user facing this situation:
 Risk classification: ${params.status}
 Category: ${params.inputType}
 Affected status: ${params.affectedScenario ?? 'none'}
 Observed indicators:
 ${params.indicators.map((i) => `- ${i}`).join('\n') || '- None specified'}`,
-      config: {
-        systemInstruction: `You are a practical consumer safety advisor. Write plain, concrete, step-by-step instructions in ${languageName}. Never give vague advice like "Be careful online." Never invent verification results.`,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            recommended_actions: { type: Type.ARRAY, items: { type: Type.STRING } },
-            actions_if_already_affected: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
+        config: {
+          systemInstruction: `You are a practical consumer safety advisor. Write plain, concrete, step-by-step instructions in ${languageName} tailored specifically to the risk classification (${params.status}), category (${params.inputType}), and affected status (${params.affectedScenario ?? 'none'}). Never give vague advice like "Be careful online." Never invent verification results.`,
+          thinkingConfig: { thinkingLevel },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              recommended_actions: { type: Type.ARRAY, items: { type: Type.STRING } },
+              actions_if_already_affected: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              do_not_do: { type: Type.ARRAY, items: { type: Type.STRING } },
+              do_this: { type: Type.ARRAY, items: { type: Type.STRING } },
+              how_to_verify: { type: Type.ARRAY, items: { type: Type.STRING } },
+              if_clicked_link: { type: Type.ARRAY, items: { type: Type.STRING } },
+              if_paid_money: { type: Type.ARRAY, items: { type: Type.STRING } },
+              if_shared_credentials: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
             },
-            do_not_do: { type: Type.ARRAY, items: { type: Type.STRING } },
-            do_this: { type: Type.ARRAY, items: { type: Type.STRING } },
-            how_to_verify: { type: Type.ARRAY, items: { type: Type.STRING } },
-            if_clicked_link: { type: Type.ARRAY, items: { type: Type.STRING } },
-            if_paid_money: { type: Type.ARRAY, items: { type: Type.STRING } },
-            if_shared_credentials: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
+            required: [
+              'recommended_actions',
+              'actions_if_already_affected',
+              'do_not_do',
+              'do_this',
+              'how_to_verify',
+              'if_clicked_link',
+              'if_paid_money',
+              'if_shared_credentials',
+            ],
           },
-          required: [
-            'recommended_actions',
-            'actions_if_already_affected',
-            'do_not_do',
-            'do_this',
-            'how_to_verify',
-            'if_clicked_link',
-            'if_paid_money',
-            'if_shared_credentials',
-          ],
         },
-      },
-    });
+      });
+
+    let response;
+    try {
+      response = await callAdviceModel('gemini-4-hydrogen', ThinkingLevel.LOW);
+    } catch (firstErr) {
+      const firstStatus =
+        firstErr && typeof firstErr === 'object' && 'status' in firstErr
+          ? Number((firstErr as { status?: unknown }).status)
+          : 0;
+      if (firstStatus === 503 || firstStatus === 502) {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        try {
+          response = await callAdviceModel('gemini-4-hydrogen', ThinkingLevel.LOW);
+        } catch {
+          response = await callAdviceModel('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+        }
+      } else if (firstStatus === 429) {
+        response = await callAdviceModel('gemini-3.1-flash-lite', ThinkingLevel.MINIMAL);
+      } else {
+        throw firstErr;
+      }
+    }
 
     const rawJson = (response.text ?? '').trim();
     if (!rawJson) return { available: false };
-    const parsed = GeminiAdviceOnlySchema.safeParse(JSON.parse(rawJson));
+    const cleanedJson = rawJson
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/i, '')
+      .trim();
+    const parsed = GeminiAdviceOnlySchema.safeParse(JSON.parse(cleanedJson));
     if (!parsed.success) return { available: false };
     return { available: true, data: parsed.data };
   } catch {

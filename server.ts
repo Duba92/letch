@@ -7,6 +7,9 @@ import { z } from 'zod';
 import {
   applySecurityHeaders,
   createRateLimiter,
+  resolveTrustProxySetting,
+  type DeploymentPlatform,
+  type RateLimitStore,
 } from './server/middleware/rateLimit.ts';
 import { buildPracticalAdvice } from './server/services/adviceEngine.ts';
 import {
@@ -67,14 +70,29 @@ const GenerateAdviceBodySchema = z.object({
     .optional(),
 });
 
-export function createApp() {
+export interface CreateAppOptions {
+  trustProxy?: boolean | number | string;
+  platform?: DeploymentPlatform;
+  rateLimitStore?: RateLimitStore;
+  rateLimitWindowMs?: number;
+  rateLimitMaxRequests?: number;
+}
+
+export function createApp(options?: CreateAppOptions) {
   const app = express();
-  app.set('trust proxy', 1);
+  const trustProxy = options?.trustProxy ?? resolveTrustProxySetting();
+  app.set('trust proxy', trustProxy);
 
   app.use(applySecurityHeaders);
   app.use(express.json({ limit: '32kb' }));
 
-  const apiLimiter = createRateLimiter({ windowMs: 60_000, maxRequests: 30 });
+  const apiLimiter = createRateLimiter({
+    windowMs: options?.rateLimitWindowMs ?? 60_000,
+    maxRequests: options?.rateLimitMaxRequests ?? 30,
+    store: options?.rateLimitStore,
+    trustProxy,
+    platform: options?.platform,
+  });
   app.use('/api', apiLimiter);
 
   app.get('/api/health', (_req: Request, res: Response) => {
@@ -225,8 +243,9 @@ export function createApp() {
         status: parsed.data.status,
         subType: parsed.data.inputType,
         language,
-        hasUrls: true,
+        hasUrls: parsed.data.inputType === 'website_url' || parsed.data.affectedScenario === 'clicked_link',
         indicatorCodes: [],
+        affectedScenario: parsed.data.affectedScenario,
         aiAdvice: aiAdvice.data,
       });
 

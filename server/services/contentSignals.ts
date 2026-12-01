@@ -73,12 +73,15 @@ export function detectDeterministicContentSignals(
     });
   }
 
-  // 2. Upfront registration/training/processing/visa/equipment fee for jobs or scholarships (English + Afaan Oromo)
+  // 2. Upfront registration/training/processing/visa/customs/clearance fee for jobs, parcels, or payouts (English + Afaan Oromo)
   if (
-    /\b(registration|processing|application|training|onboarding|clearance|certificate|visa|equipment|badge|id\s*card|activation|refundable\s*deposit)\s*(?:fee|charge|cost|payment|deposit)\b/i.test(
+    /\b(registration|processing|application|training|onboarding|clearance|customs|delivery|certificate|visa|equipment|badge|id\s*card|activation|refundable\s*deposit)\s*(?:fee|charge|cost|payment|deposit)\b/i.test(
       content
     ) ||
-    /\b(pay|send|deposit|transfer)\b.{0,45}\b(before\s*(?:starting|interview|onboarding|payout|withdrawal)|to\s*(?:unlock|claim|activate|receive)\s*(?:your|the)?\s*(?:job|salary|grant|scholarship|winnings|funds|withdrawal))\b/i.test(
+    /\b(pay|send|deposit|transfer)\b.{0,55}\b(before\s*(?:starting|interview|onboarding|payout|withdrawal|release|delivery)|to\s*(?:unlock|claim|activate|receive|clear|release)\s*(?:your|the|my)?\s*(?:job|salary|grant|scholarship|winnings|funds|withdrawal|package|parcel|prize|reward))\b/i.test(
+      content
+    ) ||
+    /\b(clear|release)\s*(?:your|the)?\s*(?:package|parcel|shipment|funds)\b.{0,45}\b(pay|send|transfer|fee|money|deposit)\b/i.test(
       content
     ) ||
     /\b(kaffaltii\s*(?:galmee|duraa|qophii|mirkaneessaa))\b/i.test(content)
@@ -88,26 +91,29 @@ export function detectDeterministicContentSignals(
       severity: 'critical',
       message: t(
         language,
-        'Asks for an upfront registration, processing, activation, or deposit fee before receiving a job, scholarship, or payout (classic advance-fee fraud indicator).',
-        'Hojii, iskoorshiippii ykn kaffaltii argachuu dura kaffaltii galmee ykn qophii duraan gaafata (mallattoo gowwoomsaa kaffaltii duraati).'
+        'Asks for an upfront registration, customs/clearance, activation, or deposit fee before receiving a job, package, or payout (classic advance-fee fraud indicator).',
+        'Hojii, mi’a, ykn kaffaltii argachuu dura kaffaltii galmee, gumurukaa, ykn qophii duraan gaafata (mallattoo gowwoomsaa kaffaltii duraati).'
       ),
     });
   }
 
-  // 3. Unrealistic or guaranteed income / investment returns
+  // 3. Unrealistic or guaranteed income / investment returns / task deposit scams
   if (
     /\b(guaranteed|100%\s*(?:profit|return|risk[- ]?free)|double\s*your\s*(?:money|bitcoin|crypto|investment)|earn\s*\$?\d{3,5}\s*(?:daily|per\s*day|a\s*day|hourly|every\s*week))\b/i.test(
       content
     ) ||
-    /\b(\d{2,4}%\s*(?:daily|weekly|guaranteed\s*return|roi))\b/i.test(content)
+    /\b(\d{2,4}%\s*(?:daily|weekly|guaranteed\s*return|roi))\b/i.test(content) ||
+    /\b(won\s*(?:a|the)?\s*(?:prize|lottery|jackpot|grant)|unclaimed\s*(?:funds|inheritance|prize))\b/i.test(
+      content
+    )
   ) {
     signals.push({
       code: 'UNREALISTIC_GUARANTEED_RETURNS',
       severity: 'high',
       message: t(
         language,
-        'Makes guaranteed high-return or unusually rapid income claims without verifiable risk disclosure.',
-        'Bu’aa guddaa wabii qabu ykn galii saffisaa dhugaa hin fakkaanne ragaa malee waadaa gala.'
+        'Makes guaranteed high-return, unexpected prize/lottery, or unusually rapid income claims without verifiable proof.',
+        'Bu’aa guddaa wabii qabu, badhaasa hin eegamne, ykn galii saffisaa dhugaa hin fakkaanne ragaa malee waadaa gala.'
       ),
     });
   }
@@ -129,12 +135,12 @@ export function detectDeterministicContentSignals(
     });
   }
 
-  // 5. Suspicious payment methods (crypto wallet, gift cards, irreversible transfers)
+  // 5. Suspicious or hard-to-reverse payment methods (crypto wallet, gift cards, direct P2P/mobile-money transfer asks)
   if (
     /\b(usdt|trc20|erc20|bitcoin|btc|ethereum|eth|gift\s*card|itunes\s*card|steam\s*card|western\s*union|moneygram)\b.{0,45}\b(pay|send|transfer|deposit|fee|wallet|address)\b/i.test(
       content
     ) ||
-    /\b(pay|send|transfer|deposit)\b.{0,45}\b(usdt|trc20|erc20|bitcoin|btc|gift\s*card|crypto\s*wallet)\b/i.test(
+    /\b(pay|send|transfer|deposit)\b.{0,50}\b(usdt|trc20|erc20|bitcoin|btc|gift\s*card|crypto\s*wallet|mobile\s*money|telebirr|m[- ]?pesa|cashapp|zelle|venmo)\b/i.test(
       content
     )
   ) {
@@ -143,8 +149,8 @@ export function detectDeterministicContentSignals(
       severity: 'high',
       message: t(
         language,
-        'Requests payment via cryptocurrency, gift cards, or hard-to-reverse wire methods, which offer little or no buyer protection.',
-        'Kaffaltii kiriiptoo, kaardii kennaa ykn karaa deebisuun ulfaatuun gaafata; kunis eegumsa hin qabu.'
+        'Requests direct payment via cryptocurrency, gift cards, wire transfer, or personal mobile-money/peer transfer, which offer little or no buyer protection.',
+        'Kaffaltii kiriiptoo, kaardii kennaa, ykn maallaqa mobaayilaa dhuunfaatiin gaafata; kunis eegumsa deebii hin qabu.'
       ),
     });
   }

@@ -12,7 +12,7 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { TranslationStrings } from '../i18n/translations';
 import type {
   AnalysisReport,
@@ -29,6 +29,58 @@ interface ResultsViewProps {
 }
 
 type AffectedTab = 'clicked_link' | 'paid_money' | 'shared_credentials';
+
+function pickDefaultAffectedTab(report: AnalysisReport): AffectedTab {
+  const combinedIndicators = report.suspicious_indicators.join(' ').toLowerCase();
+  const subType = report.metadata.input_type;
+
+  if (
+    report.metadata.privacy_warning_triggered ||
+    /\b(otp|pin|password|passcode|seed\s*phrase|recovery\s*phrase|cvv|national\s*id|passport)\b/i.test(
+      combinedIndicators
+    )
+  ) {
+    return 'shared_credentials';
+  }
+
+  if (
+    subType === 'payment_request' ||
+    subType === 'investment_offer' ||
+    subType === 'online_business' ||
+    /\b(fee|registration|deposit|usdt|trc20|erc20|bitcoin|crypto|gift\s*card|wire|payment)\b/i.test(
+      combinedIndicators
+    )
+  ) {
+    return 'paid_money';
+  }
+
+  if (
+    report.metadata.extracted_urls.length > 0 ||
+    subType === 'website_url'
+  ) {
+    return 'clicked_link';
+  }
+
+  if (
+    subType === 'online_job' ||
+    subType === 'remote_work' ||
+    subType === 'freelance_offer' ||
+    subType === 'scholarship'
+  ) {
+    return 'paid_money';
+  }
+
+  if (
+    subType === 'sms' ||
+    subType === 'whatsapp' ||
+    subType === 'telegram' ||
+    subType === 'email'
+  ) {
+    return 'shared_credentials';
+  }
+
+  return 'clicked_link';
+}
 
 function getClassificationStyles(status: RiskClassification) {
   switch (status) {
@@ -110,13 +162,33 @@ export function ResultsView({
   onNewCheck,
 }: ResultsViewProps) {
   const [copied, setCopied] = useState(false);
-  const [affectedTab, setAffectedTab] = useState<AffectedTab>('clicked_link');
+  const [affectedTab, setAffectedTab] = useState<AffectedTab>(() =>
+    pickDefaultAffectedTab(report)
+  );
   const [customAdvice, setCustomAdvice] = useState<PracticalAdviceSections | null>(null);
   const [isRefreshingAdvice, setIsRefreshingAdvice] = useState(false);
   const [adviceUpdated, setAdviceUpdated] = useState(false);
+  const [adviceError, setAdviceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setAffectedTab(pickDefaultAffectedTab(report));
+    setCustomAdvice(null);
+    setAdviceUpdated(false);
+    setAdviceError(null);
+  }, [report]);
+
+  useEffect(() => {
+    setCustomAdvice(null);
+    setAdviceUpdated(false);
+    setAdviceError(null);
+  }, [language]);
 
   const styles = getClassificationStyles(report.status);
   const statusCopy = t.results.classifications[report.status];
+  const bannerTagline =
+    report.status === 'UNKNOWN' && report.unverified_information[0]
+      ? report.unverified_information[0]
+      : statusCopy.tagline;
   const activeAdvice = customAdvice ?? report.advice_details;
 
   const formattedTime = new Date(report.metadata.checked_at).toLocaleString(
@@ -137,6 +209,7 @@ export function ResultsView({
   const handleTailorAdvice = async () => {
     setIsRefreshingAdvice(true);
     setAdviceUpdated(false);
+    setAdviceError(null);
     try {
       const response = await fetch('/api/generate-advice', {
         method: 'POST',
@@ -157,7 +230,19 @@ export function ResultsView({
           setCustomAdvice(data.advice_details);
           setAdviceUpdated(true);
         }
+      } else {
+        setAdviceError(
+          language === 'om'
+            ? 'Gorsa haalaan qopheessuun yeroof hin danda’amne.'
+            : 'Could not refresh tailored steps right now.'
+        );
       }
+    } catch {
+      setAdviceError(
+        language === 'om'
+          ? 'Rakkoon neetworkii uumameera.'
+          : 'Network error while updating steps.'
+      );
     } finally {
       setIsRefreshingAdvice(false);
     }
@@ -190,7 +275,7 @@ export function ResultsView({
                 {statusCopy.label}
               </h2>
               <p className={`mt-1.5 text-sm sm:text-base font-medium ${styles.bodyText}`}>
-                {statusCopy.tagline}
+                {bannerTagline}
               </p>
               <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-slate-600 tabular-nums">
                 <span>
@@ -452,6 +537,11 @@ export function ResultsView({
             {adviceUpdated && (
               <p className="text-xs font-semibold text-emerald-700 mb-3">
                 {t.results.adviceUpdatedNote}
+              </p>
+            )}
+            {adviceError && (
+              <p className="text-xs font-semibold text-red-700 mb-3">
+                {adviceError}
               </p>
             )}
             <ul className="space-y-3 text-sm text-slate-800 leading-relaxed">
