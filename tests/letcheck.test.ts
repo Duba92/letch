@@ -1773,6 +1773,11 @@ test('32. Restrictive Content Security Policy prevents unsafe script execution a
   assert.match(prodCsp, /\bconnect-src 'self';/);
   assert.match(prodCsp, /\bstyle-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com/);
   assert.match(prodCsp, /\bfont-src 'self' https:\/\/fonts\.gstatic\.com data:/);
+
+  const vercelCsp = buildContentSecurityPolicy(true, 'vercel');
+  assert.match(vercelCsp, /\bframe-ancestors 'self'(?:;|$)/);
+  assert.ok(!vercelCsp.includes('google.com'));
+  assert.ok(!vercelCsp.includes('localhost.corp.google.com'));
   assert.ok(!/script-src[^;]*'unsafe-inline'/.test(prodCsp));
   assert.ok(!/script-src[^;]*'unsafe-eval'/.test(prodCsp));
 
@@ -2134,10 +2139,11 @@ test('34. Vercel serverless entrypoint (api/index.ts), edge IP resolution, and P
   }
 });
 
-test('35. vercel.json defines Hobby-safe Vite static output, API rewrites, and restrictive CSP headers', () => {
+test('35. vercel.json uses Bun build, preserves bun.lock auto-detection, and enforces hardened frame-ancestors CSP', () => {
   const raw = fs.readFileSync(path.resolve('vercel.json'), 'utf8');
   const config = JSON.parse(raw) as {
     framework?: string;
+    installCommand?: string;
     buildCommand?: string;
     outputDirectory?: string;
     functions?: Record<string, { maxDuration?: number }>;
@@ -2149,8 +2155,9 @@ test('35. vercel.json defines Hobby-safe Vite static output, API rewrites, and r
   };
 
   assert.equal(config.framework, 'vite');
-  assert.equal(config.buildCommand, 'npm run build');
+  assert.equal(config.buildCommand, 'bun run build');
   assert.equal(config.outputDirectory, 'dist');
+  assert.ok(!config.installCommand || !config.installCommand.includes('npm install'));
   assert.equal(config.functions?.['api/index.ts']?.maxDuration, 30);
 
   const rewrites = config.rewrites ?? [];
@@ -2171,8 +2178,202 @@ test('35. vercel.json defines Hobby-safe Vite static output, API rewrites, and r
   assert.match(cspEntry.value, /\bscript-src 'self';/);
   assert.match(cspEntry.value, /\bscript-src-attr 'none';/);
   assert.match(cspEntry.value, /\bobject-src 'none';/);
+  assert.match(cspEntry.value, /\bstyle-src 'self' 'unsafe-inline' https:\/\/fonts\.googleapis\.com/);
+  assert.match(cspEntry.value, /\bfont-src 'self' https:\/\/fonts\.gstatic\.com data:/);
+  assert.match(cspEntry.value, /\bframe-ancestors 'self'(?:;|$)/);
+  assert.ok(!cspEntry.value.includes('google.com'));
   assert.ok(!/script-src[^;]*'unsafe-inline'/.test(cspEntry.value));
   assert.ok(!/script-src[^;]*'unsafe-eval'/.test(cspEntry.value));
+});
+
+test('36. [MOCKED] Production-readiness: metadata, CI config, bilingual endpoints, Gemini flag, Upstash auth, distributed limit, and Vercel timeout budget', async () => {
+  // 1. Validate package.json metadata & Bun lockfile + GitHub Actions CI workflow
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8')) as {
+    name?: string;
+    engines?: { node?: string };
+    scripts?: Record<string, string>;
+  };
+  assert.equal(pkg.name, 'letcheck');
+  assert.equal(pkg.engines?.node, '22.x');
+  assert.ok(fs.existsSync(path.resolve('bun.lock')), 'Expected bun.lock to exist');
+
+  const ciWorkflow = fs.readFileSync(
+    path.resolve('.github/workflows/ci.yml'),
+    'utf8'
+  );
+  assert.match(ciWorkflow, /node-version:\s*['"]?22['"]?/);
+  assert.match(ciWorkflow, /setup-bun/);
+  assert.match(ciWorkflow, /bun install --frozen-lockfile/);
+  assert.match(ciWorkflow, /bun run test/);
+  assert.match(ciWorkflow, /bun run lint/);
+  assert.match(ciWorkflow, /bun run build/);
+
+  // 2. Mocked distributed Upstash store + bilingual POST /api/check + Gemini availability toggle
+  const sharedBuckets = new Map<string, { score: number; member: string }[]>();
+  let forceTimeout = false;
+
+  const mockUpstashFetch: typeof fetch = async (_url, init) => {
+    if (forceTimeout) {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(new Error('Aborted due to mocked Redis timeout'));
+        });
+      });
+    }
+    const cmd = JSON.parse(String(init?.body)) as string[];
+    if (cmd[0] === 'PING') {
+      return new Response(JSON.stringify({ result: 'PONG' }), { status: 200 });
+    }
+    if (cmd[0] === 'EVAL' && cmd[1] === 'return 1') {
+      return new Response(JSON.stringify({ result: 1 }), { status: 200 });
+    }
+    if (cmd[0] === 'EVAL') {
+      const redisKey = cmd[3];
+      const now = Number(cmd[4]);
+      const windowMs = Number(cmd[5]);
+      const maxReq = Number(cmd[6]);
+      const member = cmd[7];
+      const list = (sharedBuckets.get(redisKey) ?? []).filter(
+        (e) => e.score > now - windowMs
+      );
+      if (list.length >= maxReq) {
+        sharedBuckets.set(redisKey, list);
+        return new Response(JSON.stringify({ result: [0, 0, list[0].score] }), {
+          status: 200,
+        });
+      }
+      list.push({ score: now, member });
+      sharedBuckets.set(redisKey, list);
+      return new Response(
+        JSON.stringify({ result: [1, maxReq - list.length, now] }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ error: 'Unsupported' }), { status: 400 });
+  };
+
+  const storeA = new UpstashRedisRestRateLimitStore({
+    restUrl: 'https://mock-upstash.upstash.io',
+    restToken: 'mock-rw-token',
+    timeoutMs: 40,
+    fetchFn: mockUpstashFetch,
+  });
+  const storeB = new UpstashRedisRestRateLimitStore({
+    restUrl: 'https://mock-upstash.upstash.io',
+    restToken: 'mock-rw-token',
+    timeoutMs: 40,
+    fetchFn: mockUpstashFetch,
+  });
+
+  const appA = createApp({
+    trustProxy: 1,
+    platform: 'vercel',
+    rateLimitStore: storeA,
+    rateLimitWindowMs: 60_000,
+    rateLimitMaxRequests: 4,
+  });
+  const appB = createApp({
+    trustProxy: 1,
+    platform: 'vercel',
+    rateLimitStore: storeB,
+    rateLimitWindowMs: 60_000,
+    rateLimitMaxRequests: 4,
+  });
+
+  const srvA = http.createServer(appA);
+  const srvB = http.createServer(appB);
+  await new Promise<void>((resolve) => srvA.listen(0, '127.0.0.1', resolve));
+  await new Promise<void>((resolve) => srvB.listen(0, '127.0.0.1', resolve));
+
+  const prevGeminiKey = process.env.GEMINI_API_KEY;
+  try {
+    process.env.GEMINI_API_KEY = 'mock-placeholder-check-only';
+    const health = await sendHttpRequest(srvA, '/api/health', {
+      'x-vercel-forwarded-for': '198.51.100.10',
+    });
+    assert.equal(health.status, 200);
+    assert.equal(health.headers['x-ratelimit-remaining'], '3');
+    assert.equal((health.body.capabilities as Record<string, unknown>).gemini, true);
+    assert.equal(
+      (health.body.capabilities as Record<string, unknown>).distributedRateLimit,
+      true
+    );
+    assert.equal(
+      (health.body.rateLimit as Record<string, unknown>).redisStatus,
+      'CONNECTED'
+    );
+
+    // Keep POST /api/check deterministic/offline during mocked unit test
+    delete process.env.GEMINI_API_KEY;
+
+    // Distributed rate limit decrements across second Vercel serverless instance B
+    const enCheck = await sendHttpRequest(
+      srvB,
+      '/api/check',
+      { 'x-vercel-forwarded-for': '198.51.100.10' },
+      {
+        method: 'POST',
+        body: {
+          content:
+            'Remote data entry job approved! Pay a refundable $40 registration fee via USDT.',
+          language: 'en',
+        },
+      }
+    );
+    assert.equal(enCheck.status, 200);
+    assert.equal(enCheck.body.status, 'SUSPICIOUS');
+    assert.equal(enCheck.headers['x-ratelimit-remaining'], '2');
+
+    // Afaan Oromoo check on instance A decrements remaining to 1
+    const omCheck = await sendHttpRequest(
+      srvA,
+      '/api/check',
+      { 'x-vercel-forwarded-for': '198.51.100.10' },
+      {
+        method: 'POST',
+        body: {
+          content:
+            'Herregni baankii kee ni cufama! Hatattamaan koodii OTP fi jecha icciitii ergi.',
+          language: 'om',
+        },
+      }
+    );
+    assert.equal(omCheck.status, 200);
+    assert.equal(omCheck.body.status, 'SUSPICIOUS');
+    assert.equal((omCheck.body.metadata as Record<string, unknown>).language, 'om');
+    assert.equal(omCheck.headers['x-ratelimit-remaining'], '1');
+
+    // 4th request consumes last slot; 5th request hits 429 distributed block
+    const fourth = await sendHttpRequest(srvB, '/api/health', {
+      'x-vercel-forwarded-for': '198.51.100.10',
+    });
+    assert.equal(fourth.status, 200);
+    assert.equal(fourth.headers['x-ratelimit-remaining'], '0');
+
+    const fifthBlocked = await sendHttpRequest(srvA, '/api/health', {
+      'x-vercel-forwarded-for': '198.51.100.10',
+    });
+    assert.equal(fifthBlocked.status, 429);
+
+    // 3. Vercel function timeout resilience: when Redis hangs, request degrades cleanly within timeout budget (< 1s vs 30s Vercel cap)
+    forceTimeout = true;
+    const t0 = Date.now();
+    const duringRedisTimeout = await sendHttpRequest(srvA, '/api/health', {
+      'x-vercel-forwarded-for': '198.51.100.99',
+    });
+    const elapsedMs = Date.now() - t0;
+    assert.equal(duringRedisTimeout.status, 200);
+    assert.ok(elapsedMs < 2000, `Expected fast fallback under 2s, took ${elapsedMs}ms`);
+    assert.equal(
+      (duringRedisTimeout.body.rateLimit as Record<string, unknown>).redisStatus,
+      'DISCONNECTED'
+    );
+  } finally {
+    if (prevGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGeminiKey;
+    await new Promise<void>((resolve) => srvA.close(() => resolve()));
+    await new Promise<void>((resolve) => srvB.close(() => resolve()));
+  }
 });
 
 

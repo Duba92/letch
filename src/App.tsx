@@ -4,6 +4,7 @@ import { type FormEvent, useRef, useState } from 'react';
 import { BeKnowPage } from './components/BeKnowPage';
 import { CheckerForm } from './components/CheckerForm';
 import { Header } from './components/Header';
+import { LetCheckLogo } from './components/LetCheckLogo';
 import { ResultsView } from './components/ResultsView';
 import type { ExampleScenario } from './data/examples';
 import { TRANSLATIONS } from './i18n/translations';
@@ -203,7 +204,10 @@ export default function App() {
       {/* Quiet Footer */}
       <footer className="bg-[#081121] text-slate-300 border-t border-white/10 py-8">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-sm">
-          <p className="font-semibold text-white">{t.footer.tagline}</p>
+          <div className="inline-flex items-center gap-2.5">
+            <LetCheckLogo size={20} />
+            <p className="font-semibold text-white">{t.footer.tagline}</p>
+          </div>
           <p className="text-slate-400 text-xs sm:text-sm">{t.footer.note}</p>
         </div>
       </footer>

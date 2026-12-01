@@ -63,7 +63,12 @@ LetCheck is organized into two focused views accessible from the persistent head
 ├── LICENSE                            # MIT License for LetCheck source code
 ├── README.md                          # Judge, security & deployment documentation
 ├── walkthrough.md                     # Security audit summary, dependency audit & PoC verification
-├── vercel.json                        # Vercel Hobby rewrites, static asset caching & edge CSP headers
+├── vercel.json                        # Vercel Hobby rewrites, static caching, Bun build & edge CSP (`frame-ancestors 'self'`)
+├── .github/
+│   └── workflows/
+│       └── ci.yml                     # GitHub Actions CI (Node 22 + Bun frozen-lockfile test, lint, build)
+├── scripts/
+│   └── verify-production.ts           # Live endpoint smoke verification script (health, check, EN/Or, Upstash, headers)
 ├── docs/
 │   └── screenshots/
 │       ├── checker-page.png           # Live screenshot of Checker home page
@@ -95,16 +100,16 @@ LetCheck is organized into two focused views accessible from the persistent head
 │   ├── i18n/translations.ts           # Complete English & Afaan Oromoo UI copy
 │   └── types/letcheck.ts              # Shared TypeScript contracts
 └── tests/
-    └── letcheck.test.ts               # 35 automated unit, security, CSP, Vercel, Upstash & benchmark tests
+    └── letcheck.test.ts               # 36 automated unit, security, CSP, Vercel, Upstash & benchmark tests
 ```
 
 ---
 
 ## Live Verification & Benchmark Results
 
-All metrics below are measured directly from the repository test suite (`npm test`) and dependency scanner (`bun audit`):
+All automated metrics below come from the **mocked/local regression test suite** (`bun run test`) and dependency scanner (`bun audit`), kept strictly separate from live deployed endpoint verification (`bun run verify:prod <url>`):
 
-- **Automated Test Suite**: **35 total — 35 passing, 0 failing, 0 skipped**.
+- **Automated Test Suite (`bun run test`, Mocked/Local)**: **36 total — 36 passing, 0 failing, 0 skipped**.
 - **Dataset A — 30-Case Core Labelled Benchmark (`Test 27`)**:
   - `N = 30` (`15` scam/phishing positives, `15` legitimate/benign negatives)
   - `TP = 15`, `FP = 0`, `TN = 15`, `FN = 0`
@@ -134,7 +139,7 @@ All metrics below are measured directly from the repository test suite (`npm tes
 
 ## API Endpoints
 
-All routes enforce security headers (`Content-Security-Policy` with `script-src 'self'`, `script-src-attr 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, and preview-scoped `frame-ancestors`, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-DNS-Prefetch-Control: off`, `Permissions-Policy`, `Cache-Control: no-store`, and disabled `x-powered-by`), while `/api/*` enforces a `32kb` JSON limit, ASCII control-character stripping, origin-aware CORS, and a per-IP sliding-window rate limit (**30 requests / 60s**).
+All routes enforce security headers (`Content-Security-Policy` with `script-src 'self'`, `script-src-attr 'none'`, `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, and standalone `frame-ancestors 'self'` in Vercel production, plus `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-DNS-Prefetch-Control: off`, `Permissions-Policy`, `Cache-Control: no-store`, and disabled `x-powered-by`), while `/api/*` enforces a `32kb` JSON limit, ASCII control-character stripping, origin-aware CORS, and a per-IP sliding-window rate limit (**30 requests / 60s**).
 
 - `GET /api/health` — Returns service status, non-secret capability flags, and live rate-limiter / Upstash Redis connectivity status (`CONNECTED`, `AUTHENTICATION_ERROR`, `DISCONNECTED`, `CONFIGURED`, or `NOT_CONFIGURED`).
 - `POST /api/check` — Auto-classifies `{ content, language }` and runs the full verification pipeline.
@@ -166,39 +171,45 @@ Never use `VITE_` prefixes for API keys or Upstash tokens—all external API cal
 
 ### Local Development
 
-Prerequisites: **Node.js 22+** and `npm`.
+Prerequisites: **Node.js 22.x** and **Bun** (`bun.lock` is the authoritative lockfile).
 
 ```bash
-npm install
+bun install --frozen-lockfile
 cp .env.example .env
-npm run dev      # Starts Express API + Vite dev server on http://localhost:3000
+bun run dev      # Starts Express API + Vite dev server on http://localhost:3000
 ```
 
-Run verification & production build:
+Run automated verification & production build:
 
 ```bash
-npm test         # Runs all 35 automated, Vercel, Upstash & benchmark tests
-npm run lint     # TypeScript type-check (tsc --noEmit)
-npm run build    # Builds Vite production bundle to dist/
-NODE_ENV=production npm start
+bun run test     # Runs all 36 automated unit, security, Vercel & benchmark tests
+bun run lint     # TypeScript type-check (tsc --noEmit)
+bun run build    # Builds Vite production bundle to dist/
+NODE_ENV=production bun run start
+```
+
+After deploying to Vercel, run the live production smoke verifier against your real deployed URL:
+
+```bash
+bun run verify:prod https://<your-project>.vercel.app
 ```
 
 ### Deploy to Vercel Hobby (Free Plan via GitHub)
 
-1. Push this repository to **GitHub**.
+1. Push this repository to **GitHub** (triggers `.github/workflows/ci.yml` on `main` pushes and pull requests).
 2. Open **Vercel** -> **Add New Project** -> import the GitHub repository.
-3. Verify project build settings (auto-detected from `vercel.json`):
+3. Verify project build settings (Vercel detects `bun.lock` automatically and reads `vercel.json`):
    - **Framework Preset**: `Vite`
-   - **Build Command**: `npm run build`
+   - **Build Command**: `bun run build`
    - **Output Directory**: `dist`
-   - **Install Command**: `npm install`
+   - **Install Command**: Auto-detected from `bun.lock` (`bun install`)
    - **Node.js Version**: `22.x`
 4. Under **Project Settings -> Environment Variables**, configure **Production** and **Preview**:
    - `GEMINI_API_KEY`
    - `UPSTASH_REDIS_REST_URL`
    - `UPSTASH_REDIS_REST_TOKEN`
    - *(Optional)* `URLHAUS_AUTH_KEY`, `ALLOWED_ORIGINS` (only if attaching extra external frontend origins), `TRUST_PROXY=1`
-5. Click **Deploy**, then open `https://<your-project>.vercel.app/api/health` to verify `status: "ok"`, `capabilities.gemini: true`, and `rateLimit.redisStatus: "CONNECTED"`.
+5. Click **Deploy**, then run `bun run verify:prod https://<your-project>.vercel.app` (or open `/api/health`) to verify `status: "ok"`, `capabilities.gemini: true`, `rateLimit.redisStatus: "CONNECTED"`, bilingual `POST /api/check`, and `frame-ancestors 'self'`.
 
 ---
 

@@ -1,5 +1,5 @@
-import { ShieldCheck } from 'lucide-react';
 import type { TranslationStrings } from '../i18n/translations';
+import { LetCheckLogo } from './LetCheckLogo';
 
 interface HeaderProps {
   t: TranslationStrings;
@@ -23,9 +23,9 @@ export function Header({
             e.preventDefault();
             onGoHome();
           }}
-          className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded-md"
+          className="inline-flex items-center gap-2.5 text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 rounded-md"
         >
-          <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" aria-hidden="true" />
+          <LetCheckLogo size={28} />
           <span>{t.brand}</span>
         </a>
 

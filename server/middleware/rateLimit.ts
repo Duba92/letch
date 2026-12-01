@@ -799,9 +799,14 @@ export function createRateLimiter(options?: {
 }
 
 export function buildContentSecurityPolicy(
-  isProd = process.env.NODE_ENV === 'production'
+  isProd = process.env.NODE_ENV === 'production',
+  platform: DeploymentPlatform = detectDeploymentPlatform()
 ): string {
   const connectSrc = isProd ? "connect-src 'self'" : "connect-src 'self' ws: wss:";
+  const frameAncestors =
+    platform === 'vercel'
+      ? "frame-ancestors 'self'"
+      : "frame-ancestors 'self' https://*.google.com https://localhost.corp.google.com:26001";
   return [
     "default-src 'self'",
     "base-uri 'self'",
@@ -813,7 +818,7 @@ export function buildContentSecurityPolicy(
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: blob:",
     connectSrc,
-    "frame-ancestors 'self' https://*.google.com https://localhost.corp.google.com:26001",
+    frameAncestors,
   ].join('; ');
 }
 

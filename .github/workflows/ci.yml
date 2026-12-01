@@ -1,0 +1,46 @@
+name: LetCheck CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Test, Lint & Build (Node 22 + Bun)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.4'
+
+      - name: Install dependencies cleanly from bun.lock
+        run: bun install --frozen-lockfile
+
+      - name: Run automated test suite
+        run: bun run test
+
+      - name: Run TypeScript type check
+        run: bun run lint
+
+      - name: Build production Vite bundle
+        run: bun run build
