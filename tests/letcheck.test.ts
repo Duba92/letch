@@ -32,8 +32,14 @@ import { classifySubmission } from '../server/services/contentClassifier.ts';
 import {
   detectDeterministicContentSignals,
 } from '../server/services/contentSignals.ts';
+import { ThinkingLevel } from '@google/genai';
 import {
+  DEFAULT_GEMINI_TIMEOUT_MS,
+  generateTailoredAdviceWithGemini,
   interpretSubmissionWithGemini,
+  PRIMARY_GEMINI_MODEL,
+  SECONDARY_GEMINI_MODEL,
+  type GeminiDiagnosticLog,
 } from '../server/services/geminiAnalyzer.ts';
 import {
   evaluateRisk,
@@ -2375,5 +2381,534 @@ test('36. [MOCKED] Production-readiness: metadata, CI config, bilingual endpoint
     await new Promise<void>((resolve) => srvB.close(() => resolve()));
   }
 });
+
+const validGeminiInterpretationPayload = {
+  summary: 'This looks like an ordinary meeting confirmation with no scam patterns.',
+  suspicious_indicators: [],
+  unverified_claims: ['Sender identity is not independently verified.'],
+  do_not_do: ['Do not share sensitive account passwords unnecessarily.'],
+  do_this: ['Verify the meeting details directly with your colleague.'],
+  how_to_verify: ['Confirm via your known phone number or calendar invite.'],
+  if_clicked_link: ['Close any unexpected page and review what was opened.'],
+  if_paid_money: ['No payment request was detected in this message.'],
+  if_shared_credentials: ['Change your password immediately if you entered credentials.'],
+};
+
+const validGeminiAdvicePayload = {
+  recommended_actions: ['Save a screenshot of the message before deleting it.'],
+  actions_if_already_affected: ['Contact your bank immediately if you shared an OTP.'],
+  do_not_do: ['Do not reply with one-time passcodes.'],
+  do_this: ['Verify through the official banking app.'],
+  how_to_verify: ['Call the customer service number printed on your bank card.'],
+  if_clicked_link: ['Disconnect and avoid entering credentials on the opened page.'],
+  if_paid_money: ['Report the transaction ID to your payment provider immediately.'],
+  if_shared_credentials: ['Reset your account password and enable MFA.'],
+};
+
+test('37. Gemini primary model (gemini-3.5-flash-lite + MINIMAL) succeeds with SDK timeout, AbortSignal, and safe diagnostics', async () => {
+  assert.equal(DEFAULT_GEMINI_TIMEOUT_MS, 18_000);
+  assert.equal(PRIMARY_GEMINI_MODEL.model, 'gemini-3.5-flash-lite');
+  assert.equal(PRIMARY_GEMINI_MODEL.thinkingLevel, ThinkingLevel.MINIMAL);
+  assert.equal(SECONDARY_GEMINI_MODEL.model, 'gemini-4-hydrogen');
+  assert.equal(SECONDARY_GEMINI_MODEL.thinkingLevel, ThinkingLevel.LOW);
+
+  const capturedRequests: Array<{
+    model: string;
+    thinkingLevel?: unknown;
+    timeout?: number;
+    retryAttempts?: number;
+    userAgent?: string;
+    hasAbortSignal: boolean;
+  }> = [];
+  const logs: GeminiDiagnosticLog[] = [];
+
+  const mockClient = {
+    models: {
+      generateContent: async (req: {
+        model: string;
+        config?: {
+          abortSignal?: AbortSignal;
+          thinkingConfig?: { thinkingLevel?: unknown };
+          httpOptions?: {
+            timeout?: number;
+            retryOptions?: { attempts?: number };
+            headers?: Record<string, string>;
+          };
+        };
+      }) => {
+        capturedRequests.push({
+          model: req.model,
+          thinkingLevel: req.config?.thinkingConfig?.thinkingLevel,
+          timeout: req.config?.httpOptions?.timeout,
+          retryAttempts: req.config?.httpOptions?.retryOptions?.attempts,
+          userAgent: req.config?.httpOptions?.headers?.['User-Agent'],
+          hasAbortSignal: Boolean(req.config?.abortSignal),
+        });
+        return { text: JSON.stringify(validGeminiInterpretationPayload) };
+      },
+    },
+  };
+
+  const result = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'sms',
+      language: 'en',
+      sanitizedInput: 'SECRET_OTP_998877 Please confirm tomorrow meeting time.',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    {
+      client: mockClient as never,
+      logger: (entry) => logs.push(entry),
+    }
+  );
+
+  assert.equal(result.available, true);
+  assert.equal(result.modelUsed, 'gemini-3.5-flash-lite');
+  assert.equal(result.usedFallback, false);
+  assert.equal(capturedRequests.length, 1);
+  assert.equal(capturedRequests[0].model, 'gemini-3.5-flash-lite');
+  assert.equal(capturedRequests[0].thinkingLevel, ThinkingLevel.MINIMAL);
+  assert.equal(capturedRequests[0].retryAttempts, 1);
+  assert.equal(capturedRequests[0].userAgent, 'aistudio-build');
+  assert.equal(capturedRequests[0].hasAbortSignal, true);
+  assert.ok((capturedRequests[0].timeout ?? 0) > 0 && (capturedRequests[0].timeout ?? 0) <= 18_000);
+
+  // Diagnostic logs never include submitted content or secrets
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].success, true);
+  assert.equal(logs[0].model, 'gemini-3.5-flash-lite');
+  assert.equal(logs[0].usedFallback, false);
+  assert.equal(JSON.stringify(logs[0]).includes('SECRET_OTP_998877'), false);
+});
+
+test('38. Gemini primary timeout aborts prior request before controlled fallback to gemini-4-hydrogen (never concurrent)', async () => {
+  let activeRequests = 0;
+  let maxConcurrentRequests = 0;
+  let firstAttemptSignal: AbortSignal | undefined;
+  const modelsCalled: string[] = [];
+  const logs: GeminiDiagnosticLog[] = [];
+
+  const abortAwareTimeoutClient = {
+    models: {
+      generateContent: (req: {
+        model: string;
+        config?: {
+          abortSignal?: AbortSignal;
+          thinkingConfig?: { thinkingLevel?: unknown };
+        };
+      }) => {
+        modelsCalled.push(req.model);
+        activeRequests += 1;
+        maxConcurrentRequests = Math.max(maxConcurrentRequests, activeRequests);
+
+        if (req.model === PRIMARY_GEMINI_MODEL.model) {
+          firstAttemptSignal = req.config?.abortSignal;
+          return new Promise<never>((_, reject) => {
+            req.config?.abortSignal?.addEventListener(
+              'abort',
+              () => {
+                activeRequests -= 1;
+                const err = new Error('The operation was aborted.');
+                err.name = 'AbortError';
+                reject(err);
+              },
+              { once: true }
+            );
+          });
+        }
+
+        // Secondary call must not start until primary signal is already aborted & inactive
+        assert.equal(firstAttemptSignal?.aborted, true);
+        assert.equal(activeRequests, 1);
+        assert.equal(req.config?.thinkingConfig?.thinkingLevel, ThinkingLevel.LOW);
+        activeRequests -= 1;
+        return Promise.resolve({ text: JSON.stringify(validGeminiInterpretationPayload) });
+      },
+    },
+  };
+
+  const res = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'sms',
+      language: 'en',
+      sanitizedInput: 'Can we reschedule our call to 3 PM?',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    {
+      timeoutMs: 80,
+      client: abortAwareTimeoutClient as never,
+      logger: (entry) => logs.push(entry),
+    }
+  );
+
+  assert.equal(res.available, true);
+  assert.equal(res.usedFallback, true);
+  assert.equal(res.modelUsed, 'gemini-4-hydrogen');
+  assert.deepEqual(modelsCalled, ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']);
+  assert.equal(maxConcurrentRequests, 1);
+  assert.equal(logs.length, 2);
+  assert.equal(logs[0].timedOut, true);
+  assert.equal(logs[0].errorCategory, 'timeout');
+  assert.equal(logs[1].success, true);
+  assert.equal(logs[1].usedFallback, true);
+});
+
+test('39. Gemini handles HTTP 503/502, temporary network failures, and HTTP 429 rate limits with jittered backoff and fallback', async () => {
+  // 1) Primary 503 -> jittered backoff -> fallback succeeds
+  const calls503: string[] = [];
+  const client503 = {
+    models: {
+      generateContent: async (req: { model: string }) => {
+        calls503.push(req.model);
+        if (req.model === PRIMARY_GEMINI_MODEL.model) {
+          const err = Object.assign(new Error('Service Unavailable'), { status: 503 });
+          throw err;
+        }
+        return { text: JSON.stringify(validGeminiAdvicePayload) };
+      },
+    },
+  };
+
+  const advice503 = await generateTailoredAdviceWithGemini(
+    {
+      status: 'SUSPICIOUS',
+      inputType: 'sms',
+      indicators: ['Unexpected OTP request'],
+      language: 'en',
+    },
+    {
+      timeoutMs: 400,
+      jitterFn: () => 0.5,
+      client: client503 as never,
+      logger: () => undefined,
+    }
+  );
+  assert.equal(advice503.available, true);
+  assert.equal(advice503.usedFallback, true);
+  assert.equal(advice503.modelUsed, 'gemini-4-hydrogen');
+  assert.deepEqual(calls503, ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']);
+
+  // 2) Temporary network error on primary -> fallback succeeds
+  const callsNet: string[] = [];
+  const clientNet = {
+    models: {
+      generateContent: async (req: { model: string }) => {
+        callsNet.push(req.model);
+        if (req.model === PRIMARY_GEMINI_MODEL.model) {
+          const err = Object.assign(new Error('fetch failed'), {
+            cause: { code: 'ECONNRESET' },
+          });
+          throw err;
+        }
+        return { text: JSON.stringify(validGeminiInterpretationPayload) };
+      },
+    },
+  };
+  const netRes = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'email',
+      language: 'en',
+      sanitizedInput: 'Checking invoice attachment status.',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    {
+      timeoutMs: 400,
+      jitterFn: () => 0.25,
+      client: clientNet as never,
+      logger: () => undefined,
+    }
+  );
+  assert.equal(netRes.available, true);
+  assert.equal(netRes.usedFallback, true);
+  assert.deepEqual(callsNet, ['gemini-3.5-flash-lite', 'gemini-4-hydrogen']);
+
+  // 3) Persistent HTTP 429 rate limiting differentiates quota error without spinning endlessly
+  let calls429 = 0;
+  const client429 = {
+    models: {
+      generateContent: async () => {
+        calls429 += 1;
+        throw Object.assign(new Error('RESOURCE_EXHAUSTED: Quota exceeded'), {
+          status: 429,
+        });
+      },
+    },
+  };
+  const quotaRes = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'sms',
+      language: 'en',
+      sanitizedInput: 'Checking short message safety.',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    {
+      timeoutMs: 400,
+      jitterFn: () => 0,
+      client: client429 as never,
+      logger: () => undefined,
+    }
+  );
+  assert.equal(quotaRes.available, false);
+  assert.equal(quotaRes.errorCategory, 'quota');
+  assert.match(quotaRes.errorReason ?? '', /429|rate limit/i);
+  assert.ok(calls429 >= 2 && calls429 <= 3);
+
+  // 4) Insufficient remaining time after transient error skips retry cleanly
+  let budgetCalls = 0;
+  const tightBudgetClient = {
+    models: {
+      generateContent: async (req: { model: string }) => {
+        budgetCalls += 1;
+        if (req.model === PRIMARY_GEMINI_MODEL.model) {
+          throw Object.assign(new Error('Service Unavailable'), { status: 503 });
+        }
+        // Consume most of the remaining 100ms deadline before failing with 502
+        await new Promise((r) => setTimeout(r, 75));
+        throw Object.assign(new Error('Bad Gateway'), { status: 502 });
+      },
+    },
+  };
+  const tightBudgetRes = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'sms',
+      language: 'en',
+      sanitizedInput: 'Checking tight deadline behavior.',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    {
+      timeoutMs: 100,
+      jitterFn: () => 0,
+      client: tightBudgetClient as never,
+      logger: () => undefined,
+    }
+  );
+  assert.equal(tightBudgetRes.available, false);
+  assert.equal(tightBudgetRes.errorCategory, 'overload');
+  assert.equal(budgetCalls, 2);
+});
+
+test('40. Permanent Gemini errors (invalid API key, 404 unsupported model, invalid request schema, malformed JSON) never retry', async () => {
+  // Invalid API key (400 API_KEY_INVALID)
+  let authCalls = 0;
+  const badKeyClient = {
+    models: {
+      generateContent: async () => {
+        authCalls += 1;
+        throw Object.assign(new Error('API_KEY_INVALID: API key not valid.'), {
+          status: 400,
+        });
+      },
+    },
+  };
+  const authRes = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'sms',
+      language: 'en',
+      sanitizedInput: 'Hello there, confirming schedule.',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    { timeoutMs: 500, client: badKeyClient as never, logger: () => undefined }
+  );
+  assert.equal(authRes.available, false);
+  assert.equal(authRes.errorCategory, 'auth');
+  assert.equal(authCalls, 1);
+
+  // Unsupported model (404 NOT_FOUND)
+  let model404Calls = 0;
+  const badModelClient = {
+    models: {
+      generateContent: async () => {
+        model404Calls += 1;
+        throw Object.assign(new Error('Requested model was not found (NOT_FOUND).'), {
+          status: 404,
+        });
+      },
+    },
+  };
+  const modelRes = await generateTailoredAdviceWithGemini(
+    {
+      status: 'UNKNOWN',
+      inputType: 'website_url',
+      indicators: [],
+      language: 'en',
+    },
+    { timeoutMs: 500, client: badModelClient as never, logger: () => undefined }
+  );
+  assert.equal(modelRes.available, false);
+  assert.equal(modelRes.errorCategory, 'invalid_model');
+  assert.equal(model404Calls, 1);
+
+  // Malformed JSON never retries and classifies cleanly as invalid_response
+  let malformedCalls = 0;
+  const malformedClient = {
+    models: {
+      generateContent: async () => {
+        malformedCalls += 1;
+        return { text: '{"summary": "broken' };
+      },
+    },
+  };
+  const malformedAdvice = await generateTailoredAdviceWithGemini(
+    {
+      status: 'SUSPICIOUS',
+      inputType: 'online_job',
+      indicators: ['Upfront fee'],
+      language: 'en',
+    },
+    { timeoutMs: 500, client: malformedClient as never, logger: () => undefined }
+  );
+  assert.equal(malformedAdvice.available, false);
+  assert.equal(malformedAdvice.errorCategory, 'invalid_response');
+  assert.equal(malformedCalls, 1);
+});
+
+test('41. External AbortSignal cancellation aborts active Gemini requests cleanly without retrying', async () => {
+  const externalController = new AbortController();
+  let signalReceived: AbortSignal | undefined;
+  let callCount = 0;
+
+  const cancellableClient = {
+    models: {
+      generateContent: (req: { config?: { abortSignal?: AbortSignal } }) => {
+        callCount += 1;
+        signalReceived = req.config?.abortSignal;
+        return new Promise<never>((_, reject) => {
+          req.config?.abortSignal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('Aborted by caller');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true }
+          );
+          setTimeout(() => externalController.abort(new Error('Client disconnected')), 15);
+        });
+      },
+    },
+  };
+
+  const cancelled = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'sms',
+      language: 'om',
+      sanitizedInput: 'Nagaa jirtuu? Walgahii boruu mirkaneessi.',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    {
+      timeoutMs: 2_000,
+      signal: externalController.signal,
+      client: cancellableClient as never,
+      logger: () => undefined,
+    }
+  );
+
+  assert.equal(cancelled.available, false);
+  assert.equal(cancelled.errorCategory, 'aborted');
+  assert.equal(signalReceived?.aborted, true);
+  assert.equal(callCount, 1);
+});
+
+test('42. Both Gemini functions support English and Afaan Oromoo consistently and fall back to deterministic analysis when unavailable', async () => {
+  const seenPrompts: string[] = [];
+  const bilingualClient = {
+    models: {
+      generateContent: async (req: { contents: string }) => {
+        seenPrompts.push(String(req.contents));
+        if (String(req.contents).includes('Afaan Oromo')) {
+          return {
+            text: JSON.stringify({
+              ...validGeminiAdvicePayload,
+              recommended_actions: [
+                'Ergaa shakkisiisaa haquun dura suuraa (screenshot) olkaa’i.',
+              ],
+            }),
+          };
+        }
+        return { text: JSON.stringify(validGeminiInterpretationPayload) };
+      },
+    },
+  };
+
+  const enInterp = await interpretSubmissionWithGemini(
+    {
+      mode: 'text',
+      subType: 'sms',
+      language: 'en',
+      sanitizedInput: 'Please confirm our 2 PM meeting.',
+      urlAnalyses: [],
+      threatIntelResults: [],
+      deterministicSignals: [],
+    },
+    { client: bilingualClient as never, logger: () => undefined }
+  );
+  assert.equal(enInterp.available, true);
+
+  const omAdvice = await generateTailoredAdviceWithGemini(
+    {
+      status: 'SUSPICIOUS',
+      inputType: 'payment_request',
+      indicators: ['Kaffaltii dursa gaafatame'],
+      language: 'om',
+      affectedScenario: 'paid_money',
+    },
+    { client: bilingualClient as never, logger: () => undefined }
+  );
+  assert.equal(omAdvice.available, true);
+  assert.match(omAdvice.data?.recommended_actions?.[0] ?? '', /suuraa|olkaa/i);
+  assert.ok(seenPrompts.some((p) => p.includes('Afaan Oromo')));
+
+  // Complete deterministic fallback when Gemini is unavailable (preserves scam & UNKNOWN rules in en & om)
+  const threatIntel = new ThreatIntelService([
+    makeMockProvider('OpenPhish Live Feed', 'checked_clean'),
+    makeMockProvider('PhishStats Threat API', 'checked_clean'),
+  ]);
+  const deterministicScam = await runAutoCheckPipeline(
+    'Congratulations! Pay a $30 refundable registration fee via gift card to unlock your remote job.',
+    'en',
+    {
+      threatIntel,
+      interpretWithAi: (p) =>
+        interpretSubmissionWithGemini(p, { client: null, logger: () => undefined }),
+    }
+  );
+  assert.equal(deterministicScam.status, 'SUSPICIOUS');
+  assert.equal(deterministicScam.metadata.analysis_mode, 'limited_local');
+
+  const deterministicAmbiguousOm = await runAutoCheckPipeline(
+    'Walgahii boru ganamaa irratti yoo argamte na beeksisi.',
+    'om',
+    {
+      threatIntel,
+      interpretWithAi: (p) =>
+        interpretSubmissionWithGemini(p, { client: null, logger: () => undefined }),
+    }
+  );
+  assert.equal(deterministicAmbiguousOm.status, 'UNKNOWN');
+  assert.equal(deterministicAmbiguousOm.metadata.language, 'om');
+  assert.equal(deterministicAmbiguousOm.metadata.analysis_mode, 'limited_local');
+});
+
 
 
